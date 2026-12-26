@@ -13,9 +13,12 @@ public struct Viewport: Equatable, Sendable {
 /// The whole camera path, computed up front.
 ///
 /// Position is stored per axis as an anchor `a` in 0...1, where the view's centre is `0.5/s + (1 - 1/s)·a`.
-/// Every anchor is in bounds at every scale, so the moving camera never needs clamping. Limits are
-/// tightened over a window and the path smoothed with a kernel of the same width, so the smoothed path
-/// still meets the original limits: the cursor cannot leave the view.
+/// Every anchor is in bounds at every scale, so the moving camera never needs clamping.
+///
+/// The view follows the cursor lazily: it rests while the cursor stays near the middle and otherwise
+/// centres on where the cursor settles next. Smoothing looks equally far ahead and behind, so a pan is centred on the movement that
+/// caused it instead of trailing it. If a jump is still too long for the view to hold the cursor, the zoom
+/// eases out just enough to catch it.
 public struct CameraTrack: Sendable {
     private let dt = CursorTrack.dt
     private var logScale: [Double]
@@ -32,56 +35,64 @@ public struct CameraTrack: Sendable {
         guard n > 1, !zooms.isEmpty else { return }
         let dt = self.dt
         let zoomRadius = max(1, Int((cfg.transition / 8 / dt).rounded())), zoomWindow = 4 * zoomRadius
-        let panRadius = max(1, Int((cfg.panWindow / 4 / dt).rounded())), panWindow = 4 * panRadius
+        let panRadius = max(1, Int((cfg.panWindow / 4 / dt).rounded()))
 
-        // Scale. The ceiling drops when the cursor moves too fast for the view to keep up.
-        let ceiling = sliding(extent(c, panWindow).map { -log(max($0, 1e-6)) / cfg.deadZone }, panWindow, <)
-        var cap = logScale, active = Array(repeating: false, count: n)
+        var nominal = Array(repeating: 1.0, count: n)
         for z in zooms where z.start.isFinite && z.end.isFinite && z.scale > 1 {
             let from = Int((clamp(z.start / dt, 0, Double(n))).rounded(.up)), to = Int(clamp(z.end / dt, -1, Double(n - 1)))
             guard from <= to else { continue }
-            for i in from...to {
-                cap[i] = max(0, min(log(z.scale), ceiling[i]))
-                active[i] = true
-            }
+            for i in from...to { nominal[i] = z.scale }
         }
+
+        // Pan
+        var runs: [ClosedRange<Int>] = [], start: Int?
+        for i in 0...n {
+            if i < n, nominal[i] > 1 { start = start ?? i } else if let s = start { runs.append(s...(i - 1)); start = nil }
+        }
+        guard !runs.isEmpty else { return }
+        for axis in 0..<2 {
+            var path = Array(repeating: 0.5, count: n)
+            for (r, run) in runs.enumerated() {
+                // Go in on where the cursor will be on arrival. After that, once it strays too far, centre on
+                // where it is about to settle. The delay puts the pan alongside the movement, not before it.
+                let arrival = min(run.lowerBound + Int(cfg.lead / dt), run.upperBound), delay = Int(cfg.panDelay / dt)
+                func settling(_ i: Int) -> Double {
+                    let from = min(i + Int(0.25 / dt), n - 1), to = min(i + Int(0.7 / dt), n - 1)
+                    return c[from...to].reduce(0) { $0 + $1[axis] } / Double(to - from + 1)
+                }
+                var target = settling(arrival)
+                for i in run {
+                    let k = 1 / nominal[i], now = i - delay
+                    if now >= arrival, abs(c[now][axis] - target) > cfg.slack * k { target = settling(now) }
+                    path[i] = clamp((target - 0.5 * k) / (1 - k), 0, 1)
+                }
+                // Between zooms everything is visible, so the anchor can move unseen halfway through the gap.
+                let before = r == 0 ? 0 : (runs[r - 1].upperBound + run.lowerBound) / 2
+                let after = r == runs.count - 1 ? n : (run.upperBound + runs[r + 1].lowerBound) / 2
+                for i in before..<max(before, run.lowerBound) { path[i] = path[run.lowerBound] }
+                for i in min(run.upperBound + 1, after)..<after { path[i] = path[run.upperBound] }
+            }
+            anchor[axis] = smooth(path, panRadius).map { clamp($0, 0, 1) }
+        }
+
+        // Scale, limited so the cursor stays in view. A smaller scale at the same anchor shows everything the
+        // larger one did, so tightening and then smoothing the limit still respects it.
+        //
+        // The very edge only fits once a pan has fully arrived, so it counts as slightly inside. And a cursor out
+        // of view for an instant mid-flick is less distracting than the zoom pumping, so short losses don't count.
+        let needed = (0..<n).map { i -> Double in
+            var size = 0.0
+            for axis in 0..<2 {
+                let a = anchor[axis][i], x = clamp(c[i][axis], cfg.edge, 1 - cfg.edge)
+                if x < a { size = max(size, (a - x) / a) } else if x > a { size = max(size, (x - a) / (1 - a)) }
+            }
+            return size
+        }
+        let forgiven = sliding(needed, Int(cfg.blink / dt), <)
+        var cap = nominal.indices.map { max(0, min(log(nominal[$0]), -log(max(forgiven[$0], 1e-6)))) }
         cap[0] = 0
         cap[n - 1] = 0
         logScale = smooth(sliding(cap, zoomWindow, <), zoomRadius).map { max(0, $0) }
-
-        // Pan, one pass per run of touching zooms.
-        var start = 0
-        while start < n {
-            guard active[start] else { start += 1; continue }
-            var end = start
-            while end + 1 < n, active[end + 1] { end += 1 }
-            for axis in 0..<2 {
-                var lo: [Double] = [], hi: [Double] = []
-                for i in start...end {
-                    let k = exp(-cfg.deadZone * logScale[i]), x = c[i][axis]
-                    if 1 - k < 1e-9 { lo.append(0); hi.append(1) } else {
-                        lo.append(clamp((x - k) / (1 - k), 0, 1))
-                        hi.append(clamp(x / (1 - k), 0, 1))
-                    }
-                }
-                let low = sliding(lo, panWindow, >), high = sliding(hi, panWindow, <)
-                var a = Double.nan, path: [Double] = []
-                for j in low.indices {
-                    if low[j] > high[j] { a = (low[j] + high[j]) / 2 }
-                    else if !(a >= low[j] && a <= high[j]) { // also true for the initial NaN
-                        // Hold still until the limits force a move, then aim for where the cursor is going.
-                        let from = min(start + j + (j == 0 ? Int(cfg.lead / dt) : 0), n - 1)
-                        let to = min(from + Int(1 / dt), n - 1)
-                        let mean = c[from...to].reduce(0) { $0 + $1[axis] } / Double(to - from + 1)
-                        let scale = max(exp(cap[from]), 1.01)
-                        a = clamp((mean - 0.5 / scale) / (1 - 1 / scale), low[j], high[j])
-                    }
-                    path.append(a)
-                }
-                for (j, v) in smooth(path, panRadius).enumerated() { anchor[axis][start + j] = clamp(v, 0, 1) }
-            }
-            start = end + 1
-        }
     }
 
     /// A pure function of time, so scrubbing and any export frame rate agree.

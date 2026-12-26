@@ -117,8 +117,17 @@ final class EditorModel: ObservableObject {
         }
     }
 
-    func setFrame(_ v: FrameStyle) { change { $0.style.frame = v } }
-    func setBackdrop(_ v: Backdrop) { change { $0.style.backdrop = v } }
+    /// Look settings carry over to the next recording.
+    private func restyle(_ edit: (inout Style) -> Void) {
+        change { edit(&$0.style) }
+        SavedStyle.current = recording.project.style
+    }
+    func setCursor(_ v: CursorStyle) { restyle { $0.cursor = v } }
+    func setCursorSize(_ v: Double) { restyle { $0.cursorSize = v } }
+    func rename(_ title: String) { change { $0.title = Recording.clean(title) } }
+
+    func setFrame(_ v: FrameStyle) { restyle { $0.frame = v } }
+    func setBackdrop(_ v: Backdrop) { restyle { $0.backdrop = v } }
 
     func setStrength(_ v: ZoomStrength) {
         let planned = zooms.isEmpty ? recording.replan(v) : nil
@@ -201,10 +210,15 @@ final class EditorModel: ObservableObject {
 
     // MARK: Saving
 
+    private var fileName: String {
+        let name = recording.project.title ?? "Recording " + recording.url.deletingPathExtension().lastPathComponent
+        return name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: ".")
+    }
+
     func save(_ size: ExportSize) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.mpeg4Movie]
-        panel.nameFieldStringValue = "Recording " + recording.url.deletingPathExtension().lastPathComponent
+        panel.nameFieldStringValue = fileName
         panel.directoryURL = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
         guard panel.runModal() == .OK, let url = panel.url else { return }
         run(to: url, size: size) { .saved(url) }
@@ -213,7 +227,7 @@ final class EditorModel: ObservableObject {
     func copy() {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Peekalong")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appendingPathComponent("Recording \(recording.url.deletingPathExtension().lastPathComponent).mp4")
+        let url = folder.appendingPathComponent("\(fileName).mp4")
         run(to: url, size: .hd) {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.writeObjects([url as NSURL])
@@ -237,4 +251,11 @@ final class EditorModel: ObservableObject {
     }
 
     func cancelExport() { exportTask?.cancel() }
+}
+
+enum SavedStyle {
+    static var current: Style {
+        get { UserDefaults.standard.data(forKey: "style").flatMap { try? JSONDecoder().decode(Style.self, from: $0) } ?? Style() }
+        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "style") }
+    }
 }

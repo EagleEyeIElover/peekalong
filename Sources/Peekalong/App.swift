@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var item: NSStatusItem!
     private var popup: FloatingPanel?
     private var stopPill: FloatingPanel?
+    private var library: LibraryWindow?
     private var editors: [URL: EditorWindow] = [:]
     private var watching: Set<AnyCancellable> = []
     private var hotKey: HotKey?
@@ -29,14 +30,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.target = self
         item.button?.action = #selector(clicked)
-        item.button?.imagePosition = .imageLeading
         item.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         recorder.onFinished = { [weak self] in self?.edit($0) }
-        recorder.openRecording = { [weak self] in self?.hidePopup(); self?.edit($0) }
+        recorder.openLibrary = { [weak self] in self?.showLibrary() }
         recorder.$state.sink { [weak self] in self?.show($0) }.store(in: &watching)
         hotKey = HotKey { [weak self] in self?.toggle() }
         #if DEBUG
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot") {
+            for state in [Recorder.State.recording(Date()), .idle] {
+                show(state)
+                let b = item.button!, image = b.cell!.imageRect(forBounds: b.bounds)
+                print("menu bar item: \(b.frame.width) pt wide, icon centred at \(image.midX)")
+            }
+            stopPill?.orderOut(nil)
             Snapshot.take(recorder: recorder, fixture: URL(fileURLWithPath: CommandLine.arguments[i + 1]), into: URL(fileURLWithPath: CommandLine.arguments[i + 2]))
             return
         }
@@ -81,13 +87,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch state {
         case .idle:
             button.image = NSImage(systemSymbolName: "cursorarrow.rays", accessibilityDescription: "Peekalong")
+            // A square item is spaced like its neighbours. With the timer's layout the icon sits off to one side.
             button.title = ""
+            button.imagePosition = .imageOnly
+            item.length = NSStatusItem.squareLength
             stopPill?.orderOut(nil)
             if recorder.message != nil { showPopup() }
         case .starting:
             hidePopup()
         case .recording(let since):
             button.image = NSImage(systemSymbolName: "stop.fill", accessibilityDescription: "Stop recording")
+            button.imagePosition = .imageLeading
+            item.length = NSStatusItem.variableLength
             button.title = " " + clock(-since.timeIntervalSinceNow)
             if stopPill == nil { stopPill = FloatingPanel(StopPill(recorder: recorder) { [weak self] in self?.toggle() }, key: false) }
             if stopPill?.isVisible == false { stopPill?.placeAtBottom() }
@@ -109,14 +120,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func hidePopup() { popup?.orderOut(nil) }
 
+    @objc func showLibrary() {
+        hidePopup()
+        if library == nil {
+            library = LibraryWindow(model: LibraryModel(
+                active: { [weak self] in self?.recorder.activeFolder },
+                open: { [weak self] in self?.edit($0) },
+                rename: { [weak self] url, title in
+                    if let editor = self?.editors[url] { editor.rename(title) }
+                    try? Recording.rename(url, to: title)
+                },
+                trash: { [weak self] in self?.trash($0) },
+                record: { [weak self] in self?.library?.close(); self?.showPopup() }
+            )) { [weak self] in self?.library = nil; self?.windowClosed() }
+        }
+        library?.present()
+    }
+
+    private func windowClosed() {
+        if editors.isEmpty, library == nil { NSApp.setActivationPolicy(.accessory) } else { library?.refresh() }
+    }
+
+    private func trash(_ url: URL) {
+        editors[url]?.close()
+        NSWorkspace.shared.recycle([url]) { [weak self] _, error in
+            DispatchQueue.main.async {
+                self?.library?.refresh()
+                if let error { NSAlert(error: error).runModal() }
+            }
+        }
+    }
+
     private func edit(_ url: URL) {
         if let open = editors[url] { return open.present() }
         Task {
             do {
-                let editor = EditorWindow(recording: try await Recording.load(url)) { [weak self] in
+                let recording = try await Recording.load(url)
+                if let open = editors[url] { return open.present() } // opened twice while loading
+                let editor = EditorWindow(recording: recording, onTrash: { [weak self] in self?.trash(url) }) { [weak self] in
                     self?.editors[url] = nil
-                    if self?.editors.isEmpty == true { NSApp.setActivationPolicy(.accessory) }
-                    self?.recorder.refresh()
+                    self?.windowClosed()
                 }
                 editors[url] = editor
                 editor.present()
@@ -168,6 +211,7 @@ enum MainMenu {
             NSMenuItem(title: "Quit Peekalong", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"),
         ])
         add("Window", [
+            NSMenuItem(title: "Library", action: #selector(AppDelegate.showLibrary), keyEquivalent: "l"),
             NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"),
             NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"),
         ])

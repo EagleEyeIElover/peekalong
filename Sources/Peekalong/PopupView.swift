@@ -87,16 +87,7 @@ struct PopupView: View {
 
     private var footer: some View {
         HStack {
-            Menu("Recent") {
-                ForEach(recorder.recent, id: \.self) { url in
-                    Button(url.deletingPathExtension().lastPathComponent) { recorder.openRecording(url) }
-                }
-                Divider()
-                Button("Show in Finder") { NSWorkspace.shared.open(Recording.library) }
-            }
-            .disabled(recorder.recent.isEmpty)
-            .menuStyle(.borderlessButton)
-            .fixedSize()
+            Button { recorder.openLibrary() } label: { Label("Library", systemImage: "square.grid.2x2") }.buttonStyle(.plain)
             Spacer()
             Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.plain)
         }

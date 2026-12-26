@@ -22,14 +22,15 @@ final class Recorder: ObservableObject {
     @Published private(set) var displays: [Choice] = []
     @Published private(set) var windows: [Choice] = []
     @Published private(set) var allowed = CGPreflightScreenCaptureAccess()
-    @Published private(set) var recent: [URL] = []
     @Published var source: CaptureOptions.Source = .display(CGMainDisplayID())
     @AppStorage("strength") var strength = ZoomStrength.medium
     @AppStorage("microphone") var microphone = false
     @AppStorage("systemAudio") var systemAudio = true
 
     var onFinished: (URL) -> Void = { _ in }
-    var openRecording: (URL) -> Void = { _ in }
+    var openLibrary: () -> Void = {}
+    /// The recording being made, which the library shouldn't list yet.
+    var activeFolder: URL? { engine?.folder }
     private var engine: CaptureEngine?
     private var timer: Timer?
 
@@ -37,9 +38,6 @@ final class Recorder: ObservableObject {
 
     func refresh() {
         allowed = CGPreflightScreenCaptureAccess()
-        let files = (try? FileManager.default.contentsOfDirectory(at: Recording.library, includingPropertiesForKeys: nil)) ?? []
-        recent = Array(files.filter { $0.pathExtension == Recording.pathExtension }
-            .sorted { $0.lastPathComponent > $1.lastPathComponent }.prefix(8))
         displays = NSScreen.screens.compactMap { screen in
             guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else { return nil }
             return Choice(source: .display(id), name: screen.localizedName)
@@ -88,7 +86,7 @@ final class Recorder: ObservableObject {
             if microphone, await !AVCaptureDevice.requestAccess(for: .audio) {
                 throw Problem("Microphone access is off. Turn it on in System Settings under Privacy & Security, or switch the microphone off here.")
             }
-            let engine = CaptureEngine(options: CaptureOptions(source: source, strength: strength, systemAudio: systemAudio, microphone: microphone))
+            let engine = CaptureEngine(options: CaptureOptions(source: source, strength: strength, style: SavedStyle.current, systemAudio: systemAudio, microphone: microphone))
             engine.onInterrupted = { [weak self] in Task { @MainActor in await self?.stop(interrupted: true) } }
             try await engine.start()
             self.engine = engine

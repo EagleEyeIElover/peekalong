@@ -8,31 +8,33 @@ public enum ZoomStrength: String, Codable, CaseIterable, Sendable {
     public var config: ZoomConfig {
         switch self {
         case .off, .medium: ZoomConfig()
-        case .gentle: ZoomConfig(scale: 1.3, transition: 1.8, panWindow: 0.55, deadZone: 2.0, hold: 1.8)
-        case .close: ZoomConfig(scale: 2.0, transition: 1.8, panWindow: 0.55, deadZone: 1.5, hold: 2.2)
+        case .gentle: ZoomConfig(scale: 1.4, transition: 1.3)
+        case .close: ZoomConfig(scale: 2.4, transition: 1.2)
         }
     }
 }
 
 /// Tuning for zoom planning and camera motion. Times are in seconds.
 public struct ZoomConfig: Sendable {
-    public var scale = 1.5
+    public var scale = 1.8
     /// Time to go fully in or out.
-    public var transition = 1.6
+    public var transition = 1.1
     /// Half-width of the pan smoothing window.
-    public var panWindow = 0.5
-    /// Larger values keep the cursor nearer the middle of the view.
-    public var deadZone = 1.8
-    /// How long to stay in after the last activity.
-    public var hold = 2.0
+    public var panWindow = 0.45
+    /// How long after the cursor sets off the middle of the pan happens.
+    public var panDelay = 0.15
+    /// Cursor positions this close to a screen edge are treated as this far in.
+    public var edge = 0.03
+    /// The cursor may leave the view for twice this long during a flick.
+    public var blink = 0.05
+    /// How far the cursor may stray from the middle before the view follows, as a fraction of the view.
+    public var slack = 0.16
+    /// How long to stay in once the cursor stops doing anything.
+    public var hold = 3.0
 
-    public init(scale: Double = 1.5, transition: Double = 1.6, panWindow: Double = 0.5,
-                deadZone: Double = 1.8, hold: Double = 2.0) {
+    public init(scale: Double = 1.8, transition: Double = 1.1) {
         self.scale = scale
         self.transition = transition
-        self.panWindow = panWindow
-        self.deadZone = deadZone
-        self.hold = hold
     }
 
     /// Zooming starts this long before a click, so the view has arrived when it happens.
@@ -89,27 +91,46 @@ public enum Backdrop: String, Codable, CaseIterable, Sendable {
     }
 }
 
+public enum CursorStyle: String, Codable, CaseIterable, Sendable {
+    case dark, light, coral, dot, ring, hidden
+}
+
 public struct Style: Codable, Equatable, Sendable {
-    public var frame: FrameStyle
-    public var backdrop: Backdrop
-    public init(frame: FrameStyle = .slim, backdrop: Backdrop = .dusk) {
-        self.frame = frame
-        self.backdrop = backdrop
+    public var frame = FrameStyle.slim
+    public var backdrop = Backdrop.dusk
+    public var cursor = CursorStyle.dark
+    /// 1 is the normal size.
+    public var cursorSize = 1.0
+    public static let cursorSizes = 0.5...3.0
+
+    public init() {}
+
+    /// Older projects lack newer settings, and those should fall back one by one.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        frame = (try? c.decode(FrameStyle.self, forKey: .frame)) ?? frame
+        backdrop = (try? c.decode(Backdrop.self, forKey: .backdrop)) ?? backdrop
+        cursor = (try? c.decode(CursorStyle.self, forKey: .cursor)) ?? cursor
+        cursorSize = clamp((try? c.decode(Double.self, forKey: .cursorSize)) ?? 1, 0.5, 3)
     }
 }
 
 /// Everything the user can change. The raw movie and event log are never modified.
 public struct Project: Codable, Equatable, Sendable {
-    public var version = 1
+    /// Version 1 planned zooms differently, so its zooms are planned again on opening.
+    public static let currentVersion = 2
+    public var version = Project.currentVersion
     public var created: Date
+    public var title: String?
     public var strength: ZoomStrength
     public var style = Style()
     /// `nil` until the recording is first opened; then planned from the event log.
     public var zooms: [ZoomSegment]?
     public var trim: Trim?
 
-    public init(created: Date = Date(), strength: ZoomStrength) {
+    public init(created: Date = Date(), strength: ZoomStrength, style: Style = Style()) {
         self.created = created
         self.strength = strength
+        self.style = style
     }
 }

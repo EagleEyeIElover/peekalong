@@ -6,12 +6,14 @@ public struct CaptureOptions: Sendable {
     public enum Source: Hashable, Sendable { case display(CGDirectDisplayID), window(CGWindowID) }
     public var source: Source
     public var strength: ZoomStrength
+    public var style: Style
     public var systemAudio: Bool
     public var microphone: Bool
 
-    public init(source: Source, strength: ZoomStrength = .medium, systemAudio: Bool = false, microphone: Bool = false) {
+    public init(source: Source, strength: ZoomStrength = .medium, style: Style = Style(), systemAudio: Bool = false, microphone: Bool = false) {
         self.source = source
         self.strength = strength
+        self.style = style
         self.systemAudio = systemAudio
         self.microphone = microphone
     }
@@ -77,7 +79,7 @@ public final class CaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, AV
 
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         do {
-            try Recording.write(Project(strength: options.strength), to: folder)
+            try Recording.write(Project(strength: options.strength, style: options.style), to: folder)
             writer = try MovieWriter(url: Recording.movie(in: folder), width: config.width, height: config.height,
                                      systemAudio: options.systemAudio, microphone: options.microphone)
             events = try EventRecorder(url: Recording.events(in: folder), area: area)

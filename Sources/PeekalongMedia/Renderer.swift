@@ -31,7 +31,7 @@ struct Layout: Equatable {
 final class FrameRenderer: @unchecked Sendable {
     private struct Key: Equatable { var layout: Layout; var style: Style }
     private let context: CIContext
-    private let pointer = CursorArt.image(height: 256)
+    private let pointers = Dictionary(uniqueKeysWithValues: CursorStyle.allCases.map { ($0, CursorArt.image($0, height: 384)) })
     private let lock = NSLock()
     private var cached: (key: Key, backdrop: CIImage, mask: CIImage)?
 
@@ -54,15 +54,15 @@ final class FrameRenderer: @unchecked Sendable {
             .transformed(by: CGAffineTransform(a: sx, b: 0, c: 0, d: sy, tx: box.minX - crop.minX * sx, ty: box.minY - crop.minY * sy),
                          highQualityDownsample: sx < 0.6)
 
-        if let c = scene.cursor.sample(at: t), c.opacity > 0 {
+        if let c = scene.cursor.sample(at: t), c.opacity > 0, let pointer = pointers[scene.style.cursor] ?? nil {
             let q = (c.point - view.origin) / view.size
             let tip = CGPoint(x: box.minX + q.x * box.width, y: box.maxY - q.y * box.height)
             // Sized against the picture so it stays readable on large displays.
-            let height = min(box.width, box.height) * 0.045 * view.scale * (1 - 0.14 * c.press)
-            let k = height / 256
+            let height = min(box.width, box.height) * 0.036 * scene.style.cursorSize * view.scale * (1 - 0.14 * c.press)
+            let k = height / 384, hot = CursorArt.hotSpot(scene.style.cursor)
             picture = pointer
-                .transformed(by: CGAffineTransform(a: k, b: 0, c: 0, d: k, tx: tip.x - CursorArt.tip.x * height,
-                                                   ty: tip.y - (1 - CursorArt.tip.y) * height), highQualityDownsample: true)
+                .transformed(by: CGAffineTransform(a: k, b: 0, c: 0, d: k, tx: tip.x - hot.x * height,
+                                                   ty: tip.y - (1 - hot.y) * height), highQualityDownsample: true)
                 .applyingFilter("CIColorMatrix", parameters: [
                     "inputRVector": CIVector(x: c.opacity, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: c.opacity, z: 0, w: 0),
                     "inputBVector": CIVector(x: 0, y: 0, z: c.opacity, w: 0), "inputAVector": CIVector(x: 0, y: 0, z: 0, w: c.opacity),
@@ -111,35 +111,73 @@ func rgb(_ hex: UInt32) -> CGColor {
     CGColor(srgbRed: Double(hex >> 16 & 255) / 255, green: Double(hex >> 8 & 255) / 255, blue: Double(hex & 255) / 255, alpha: 1)
 }
 
-func draw(_ size: CGSize, _ body: (CGContext) -> Void) -> CIImage {
+func bitmap(_ size: CGSize, _ body: (CGContext) -> Void) -> CGImage {
     let g = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
                       space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
     body(g)
-    return CIImage(cgImage: g.makeImage()!, options: [.colorSpace: NSNull()])
+    return g.makeImage()!
 }
 
-/// The pointer, drawn from scratch so it stays sharp at any zoom.
-enum CursorArt {
-    /// Hot spot as a fraction of the image height, from the top left.
-    static let tip = CGPoint(x: 0.13, y: 0.1)
+func draw(_ size: CGSize, _ body: (CGContext) -> Void) -> CIImage {
+    CIImage(cgImage: bitmap(size, body), options: [.colorSpace: NSNull()])
+}
 
-    static func image(height: CGFloat) -> CIImage {
-        draw(CGSize(width: height, height: height)) { g in
-            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: (tip.x + x) * height, y: (1 - tip.y - y) * height) }
+/// Pointers, drawn from scratch so they stay sharp at any zoom.
+public enum CursorArt {
+    /// The point that does the clicking, as a fraction of the image height from the top left.
+    static func hotSpot(_ style: CursorStyle) -> CGPoint {
+        style == .dot || style == .ring ? CGPoint(x: 0.5, y: 0.5) : CGPoint(x: 0.13, y: 0.1)
+    }
+
+    static func image(_ style: CursorStyle, height: CGFloat) -> CIImage? {
+        picture(style, height: height).map { CIImage(cgImage: $0, options: [.colorSpace: NSNull()]) }
+    }
+
+    public static func picture(_ style: CursorStyle, height h: CGFloat) -> CGImage? {
+        let white = CGColor(gray: 1, alpha: 1), ink = rgb(0x1B1C20), coral = rgb(0xE0563A)
+        let fill: CGColor, edge: CGColor
+        switch style {
+        case .hidden: return nil
+        case .dark: (fill, edge) = (ink, white)
+        case .light: (fill, edge) = (white, ink)
+        case .coral: (fill, edge) = (coral, white)
+        case .dot, .ring: (fill, edge) = (coral, white)
+        }
+        return bitmap(CGSize(width: h, height: h)) { g in
+            let shadow = CGSize(width: 0, height: -h * 0.02)
+            if style == .dot || style == .ring {
+                let r = CGRect(x: 0, y: 0, width: h, height: h).insetBy(dx: h * 0.2, dy: h * 0.2)
+                g.setShadow(offset: shadow, blur: h * 0.05, color: CGColor(gray: 0, alpha: 0.35))
+                g.setStrokeColor(edge)
+                g.setLineWidth(h * (style == .dot ? 0.06 : 0.15))
+                g.strokeEllipse(in: r)
+                g.setShadow(offset: .zero, blur: 0, color: nil)
+                if style == .dot {
+                    g.setFillColor(fill)
+                    g.fillEllipse(in: r)
+                } else {
+                    g.setStrokeColor(fill)
+                    g.setLineWidth(h * 0.08)
+                    g.strokeEllipse(in: r)
+                }
+                return
+            }
+            let tip = hotSpot(style)
+            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: (tip.x + x) * h, y: (1 - tip.y - y) * h) }
             let path = CGMutablePath()
             path.addLines(between: [p(0, 0), p(0.02, 0.68), p(0.2, 0.52), p(0.5, 0.49)])
             path.closeSubpath()
             g.setLineJoin(.round)
             g.addPath(path)
-            g.setShadow(offset: CGSize(width: 0, height: -height * 0.02), blur: height * 0.05, color: CGColor(gray: 0, alpha: 0.45))
-            g.setStrokeColor(CGColor(gray: 1, alpha: 1))
-            g.setLineWidth(height * 0.13)
+            g.setShadow(offset: shadow, blur: h * 0.05, color: CGColor(gray: 0, alpha: 0.45))
+            g.setStrokeColor(edge)
+            g.setLineWidth(h * 0.13)
             g.strokePath()
             g.setShadow(offset: .zero, blur: 0, color: nil)
             g.addPath(path)
-            g.setFillColor(rgb(0x1B1C20))
-            g.setStrokeColor(rgb(0x1B1C20))
-            g.setLineWidth(height * 0.03)
+            g.setFillColor(fill)
+            g.setStrokeColor(fill)
+            g.setLineWidth(h * 0.03)
             g.drawPath(using: .fillStroke)
         }
     }

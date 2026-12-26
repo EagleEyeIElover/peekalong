@@ -33,6 +33,7 @@ private func fuzz(_ seed: UInt64, duration: Double = 25) -> CursorTrack {
 }
 
 final class CameraTests: XCTestCase {
+    /// Always in bounds, and the cursor is only ever out of view for a blink, even in wild random movement.
     func testViewStaysInBoundsAndKeepsCursorVisible() {
         for seed in 1...25 as ClosedRange<UInt64> {
             for strength in [ZoomStrength.gentle, .medium, .close] {
@@ -41,14 +42,18 @@ final class CameraTests: XCTestCase {
                 let manual = [ZoomSegment(start: 2, end: 9, scale: top), ZoomSegment(start: 9, end: 23, scale: top * 1.2)]
                 for zooms in [planned, manual] {
                     let camera = CameraTrack(cursor: cursor, zooms: zooms, strength: strength)
+                    var lost = 0
                     for (i, p) in cursor.clamped.enumerated() {
                         let v = camera.viewport(at: Double(i) / 120)
-                        var ok = v.scale >= 1 && v.scale <= top * 1.2 + 1e-9
+                        var ok = v.scale >= 1 && v.scale <= top * 1.2 + 1e-9, seen = true
                         for k in 0..<2 {
                             ok = ok && v.origin[k] >= -1e-9 && v.origin[k] + v.size <= 1 + 1e-9
-                            ok = ok && p[k] >= v.origin[k] - 1e-6 && p[k] <= v.origin[k] + v.size + 1e-6
+                            // Within 3% of a screen edge counts as 3% in.
+                            let x = min(max(p[k], 0.031), 0.969)
+                            seen = seen && x >= v.origin[k] && x <= v.origin[k] + v.size
                         }
-                        guard ok else { return XCTFail("out of bounds or cursor lost: seed \(seed) \(strength) t=\(Double(i) / 120) \(v) \(p)") }
+                        lost = seen ? 0 : lost + 1
+                        guard ok, lost <= 14 else { return XCTFail("seed \(seed) \(strength) t=\(Double(i) / 120) lost=\(lost) \(v) \(p)") }
                     }
                 }
             }
@@ -61,10 +66,9 @@ final class CameraTests: XCTestCase {
             let camera = CameraTrack(cursor: cursor, zooms: AutoZoom.plan(cursor: cursor, duration: 25, strength: .medium), strength: .medium)
             var last = camera.viewport(at: 0), lastRate = 0.0
             for i in 1...3000 {
-                let v = camera.viewport(at: Double(i) / 120), rate = log(v.scale / last.scale) * 120
-                let d = v.center - last.center
-                guard abs(rate) <= log(cfg.scale) * 8 / (3 * cfg.transition) * 1.05, abs(rate - lastRate) < 0.05,
-                      max(abs(d.x), abs(d.y)) * 120 < 1.2 else { return XCTFail("too abrupt: seed \(seed) t=\(Double(i) / 120)") }
+                let v = camera.viewport(at: Double(i) / 120), rate = log(v.scale / last.scale) * 120, d = v.center - last.center
+                guard abs(rate) <= log(cfg.scale) * 8 / (3 * cfg.transition) * 1.05, abs(rate - lastRate) < 0.08,
+                      max(abs(d.x), abs(d.y)) * 120 < 1.8 else { return XCTFail("too abrupt: seed \(seed) t=\(Double(i) / 120)") }
                 last = v; lastRate = rate
             }
         }
@@ -79,7 +83,7 @@ final class CameraTests: XCTestCase {
 
     func testJitterInsideDeadZoneDoesNotMoveCamera() {
         let c = track(20) { V2(0.5 + 0.02 * sin($0 * 9), 0.5 + 0.02 * cos($0 * 7)) }
-        let camera = CameraTrack(cursor: c, zooms: [ZoomSegment(start: 0, end: 20, scale: 1.5)], strength: .medium)
+        let camera = CameraTrack(cursor: c, zooms: [ZoomSegment(start: 0, end: 20, scale: 1.8)], strength: .medium)
         let a = camera.viewport(at: 8)
         for i in 0..<400 { XCTAssertEqual(camera.viewport(at: 8 + Double(i) / 100).center.x, a.center.x, accuracy: 1e-9) }
     }
@@ -102,7 +106,7 @@ final class PlanTests: XCTestCase {
         let zooms = AutoZoom.plan(cursor: c, duration: 20, strength: .medium)
         XCTAssertEqual(zooms.count, 1)
         let v = CameraTrack(cursor: c, zooms: zooms, strength: .medium).viewport(at: 8)
-        XCTAssertGreaterThan(log(v.scale) / log(1.5), 0.9)
+        XCTAssertGreaterThan(log(v.scale) / log(1.8), 0.9)
     }
 
     /// The most common moment in any recording: flick to a button and click it.
@@ -112,9 +116,36 @@ final class PlanTests: XCTestCase {
             return V2(0.2, 0.3) + V2(0.6, 0.4) * (u * u * (3 - 2 * u))
         }
         let camera = CameraTrack(cursor: c, zooms: AutoZoom.plan(cursor: c, duration: 14, strength: .medium), strength: .medium)
-        XCTAssertGreaterThan(camera.viewport(at: 5.8).scale, 1.25)
-        XCTAssertGreaterThan(camera.viewport(at: 7.4).scale, 1.48)
-        XCTAssertGreaterThan(camera.viewport(at: 7.9).scale, 1.45)
+        XCTAssertGreaterThan(camera.viewport(at: 5.8).scale, 1.5)
+        for t in [6.5, 7.5, 8.5] {
+            let v = camera.viewport(at: t)
+            XCTAssertGreaterThan(v.scale, 1.75)
+            // Centred, or as close as the screen edge allows.
+            XCTAssertEqual(v.center.x, min(0.8, 1 - v.size / 2), accuracy: 0.03)
+            XCTAssertEqual(v.center.y, 0.7, accuracy: 0.03)
+        }
+    }
+
+    /// Real people often point without clicking. The first version missed this entirely.
+    func testSettlingAfterMovingZoomsWithoutAClick() {
+        let c = track(16) { $0 < 5 ? V2(0.2, 0.3) : V2(0.6, 0.6) }
+        let camera = CameraTrack(cursor: c, zooms: AutoZoom.plan(cursor: c, duration: 16, strength: .medium), strength: .medium)
+        XCTAssertEqual(camera.viewport(at: 3).scale, 1, accuracy: 0.01)
+        XCTAssertGreaterThan(camera.viewport(at: 6).scale, 1.7)
+        XCTAssertEqual(camera.viewport(at: 6.5).center.x, 0.6, accuracy: 0.03)
+        XCTAssertEqual(camera.viewport(at: 13).scale, 1, accuracy: 0.01, "should ease out once idle")
+    }
+
+    /// Clicking far corners in turn should pan between them, not give up and stay wide.
+    func testDeliberateClicksInFarCornersAllZoom() {
+        let stops = [V2(0.03, 0.03), V2(0.97, 0.03), V2(0.97, 0.97), V2(0.03, 0.97)]
+        let c = track(16, presses: [3, 6, 9, 12].map { ($0, $0 + 0.1) }) { t in
+            let i = min(3, max(0, Int((t - 1.5) / 3))), from = i == 0 ? V2(0.5, 0.5) : stops[i - 1]
+            let u = min(max((t - 1.5 - Double(i) * 3) / 0.7, 0), 1)
+            return from + (stops[i] - from) * (u * u * (3 - 2 * u))
+        }
+        let camera = CameraTrack(cursor: c, zooms: AutoZoom.plan(cursor: c, duration: 16, strength: .medium), strength: .medium)
+        for t in [3.0, 6, 9, 12] { XCTAssertGreaterThan(camera.viewport(at: t).scale, 1.7, "click at \(t)") }
     }
 
     func testParkedCursorStaysWide() {
@@ -137,7 +168,7 @@ final class PlanTests: XCTestCase {
         let c = track(30, presses: [(5, 5.1)]) { _ in V2(0.5, 0.5) }
         let quiet = AutoZoom.plan(cursor: c, duration: 30, strength: .medium)
         let typing = AutoZoom.plan(cursor: c, keys: stride(from: 6, to: 15, by: 0.3).map { $0 }, duration: 30, strength: .medium)
-        XCTAssertLessThan(quiet[0].end, 10)
+        XCTAssertLessThan(quiet[0].end, 11)
         XCTAssertGreaterThan(typing[0].end, 15)
         XCTAssertTrue(AutoZoom.plan(cursor: track(30) { _ in V2(0.5, 0.5) }, keys: [5, 6, 7], duration: 30, strength: .medium).isEmpty)
     }
@@ -145,7 +176,7 @@ final class PlanTests: XCTestCase {
     func testPlansAreSortedDisjointAndLongEnough() {
         for seed in 1...60 as ClosedRange<UInt64> {
             let zooms = AutoZoom.plan(cursor: fuzz(seed), duration: 25, strength: .medium)
-            for z in zooms { XCTAssertTrue(z.start >= 0 && z.end <= 25 && z.end - z.start >= 3.2 - 1e-6) }
+            for z in zooms { XCTAssertTrue(z.start >= 0 && z.end <= 25 && z.end - z.start >= 2.2 - 1e-6) }
             for (a, b) in zip(zooms, zooms.dropFirst()) { XCTAssertLessThanOrEqual(a.end, b.start) }
         }
     }
@@ -178,6 +209,14 @@ final class EventTests: XCTestCase {
         }
         XCTAssertEqual(c.sample(at: 2.5)!.press, 1)
         XCTAssertEqual(c.sample(at: 5)!.press, 0)
+    }
+
+    func testOlderProjectKeepsItsSettings() throws {
+        let old = #"{"created":1,"strength":"close","style":{"backdrop":"tide","frame":"wide"},"version":1,"zooms":[]}"#
+        let p = try JSONDecoder().decode(Project.self, from: Data(old.utf8))
+        XCTAssertEqual(p.version, 1); XCTAssertEqual(p.strength, .close)
+        XCTAssertEqual(p.style.backdrop, .tide); XCTAssertEqual(p.style.frame, .wide)
+        XCTAssertEqual(p.style.cursor, .dark); XCTAssertEqual(p.style.cursorSize, 1)
     }
 
     func testProjectRoundTrip() throws {

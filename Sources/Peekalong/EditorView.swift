@@ -9,22 +9,19 @@ final class EditorWindow: NSObject, NSWindowDelegate {
     private let model: EditorModel
     private let onClose: () -> Void
 
-    init(recording: Recording, onClose: @escaping () -> Void) {
+    init(recording: Recording, onTrash: @escaping () -> Void, onClose: @escaping () -> Void) {
         self.onClose = onClose
         let model = EditorModel(recording)
         self.model = model
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 720),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 760),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init()
-        window.title = recording.url.deletingPathExtension().lastPathComponent
+        window.title = recording.title
         window.isReleasedWhenClosed = false
         window.delegate = self
-        let view = EditorView(model: model) { [weak self] in
-            self?.window.close()
-            NSWorkspace.shared.recycle([recording.url]) { _, _ in }
-        }
+        let view = EditorView(model: model, trash: onTrash)
         window.contentView = NSHostingView(rootView: view.tint(.brand))
-        window.contentMinSize = NSSize(width: 720, height: 520)
+        window.contentMinSize = NSSize(width: 760, height: 560)
         window.center()
     }
 
@@ -42,6 +39,12 @@ final class EditorWindow: NSObject, NSWindowDelegate {
         NSApp.setActivationPolicy(.regular) // gives the editor a Dock icon and menus while open
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
+    }
+
+    func close() { window.close() }
+    func rename(_ title: String) {
+        model.rename(title)
+        window.title = model.recording.title
     }
 
     func windowWillClose(_ notification: Notification) { model.close(); onClose() }
@@ -71,7 +74,7 @@ struct EditorView: View {
             .padding(.horizontal, 20)
             .padding(.bottom, 16)
         }
-        .frame(minWidth: 720, minHeight: 520)
+        .frame(minWidth: 760, minHeight: 560)
         .background(Color(nsColor: .windowBackgroundColor))
         .onDeleteCommand { model.removeSelected() }
         .confirmationDialog("Move this recording to the Trash?", isPresented: $confirmingTrash) {
@@ -102,27 +105,51 @@ struct EditorView: View {
     }
 
     private var options: some View {
-        HStack(spacing: 18) {
-            Picker("Zoom", selection: Binding(get: { project.strength }, set: model.setStrength)) {
-                ForEach(ZoomStrength.allCases, id: \.self) { Text($0.label) }
-            }.fixedSize()
-            Picker("Frame", selection: Binding(get: { project.style.frame }, set: model.setFrame)) {
-                ForEach(FrameStyle.allCases, id: \.self) { Text($0.rawValue.capitalized) }
-            }.fixedSize()
-            if project.style.frame != .none {
-                HStack(spacing: 6) {
-                    ForEach(Backdrop.allCases, id: \.self) { b in
-                        Button { model.setBackdrop(b) } label: { Swatch(backdrop: b, selected: b == project.style.backdrop) }
-                            .buttonStyle(.plain)
-                            .help(b.rawValue.capitalized)
-                            .accessibilityLabel("\(b.rawValue.capitalized) backdrop")
-                            .accessibilityAddTraits(b == project.style.backdrop ? .isSelected : [])
+        VStack(spacing: 12) {
+            HStack(spacing: 18) {
+                Picker("Zoom", selection: Binding(get: { project.strength }, set: model.setStrength)) {
+                    ForEach(ZoomStrength.allCases, id: \.self) { Text($0.label) }
+                }.fixedSize()
+                HStack(spacing: 4) {
+                    Text("Cursor").padding(.trailing, 4)
+                    ForEach(CursorStyle.allCases, id: \.self) { c in
+                        choice("\(c.rawValue.capitalized) cursor", c == project.style.cursor) { model.setCursor(c) } label: { CursorIcon(style: c) }
                     }
                 }
+                Slider(value: Binding(get: { project.style.cursorSize }, set: model.setCursorSize), in: Style.cursorSizes) { Text("Size") }
+                    .frame(width: 170)
+                    .disabled(project.style.cursor == .hidden)
+                    .accessibilityLabel("Cursor size")
+                    .accessibilityValue(String(format: "%.1f times", project.style.cursorSize))
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
-            saving
+            HStack(spacing: 18) {
+                Picker("Frame", selection: Binding(get: { project.style.frame }, set: model.setFrame)) {
+                    ForEach(FrameStyle.allCases, id: \.self) { Text($0.rawValue.capitalized) }
+                }.fixedSize()
+                if project.style.frame != .none {
+                    HStack(spacing: 4) {
+                        ForEach(Backdrop.allCases, id: \.self) { b in
+                            choice("\(b.rawValue.capitalized) backdrop", b == project.style.backdrop) { model.setBackdrop(b) } label: { Swatch(backdrop: b) }
+                        }
+                    }
+                }
+                Spacer(minLength: 0)
+                saving
+            }
         }
+    }
+
+    private func choice(_ name: String, _ selected: Bool, _ pick: @escaping () -> Void, @ViewBuilder label: () -> some View) -> some View {
+        Button(action: pick) {
+            label().frame(width: 24, height: 24).padding(3)
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.brand, lineWidth: selected ? 2 : 0))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(name)
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     @ViewBuilder private var saving: some View {
@@ -152,7 +179,6 @@ struct EditorView: View {
 
 private struct Swatch: View {
     var backdrop: Backdrop
-    var selected: Bool
 
     private func color(_ hex: UInt32) -> Color {
         Color(red: Double(hex >> 16 & 255) / 255, green: Double(hex >> 8 & 255) / 255, blue: Double(hex & 255) / 255)
@@ -163,8 +189,17 @@ private struct Swatch: View {
             .fill(LinearGradient(colors: [color(a), color(b)], startPoint: .topLeading, endPoint: .bottomTrailing))
             .frame(width: 22, height: 22)
             .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.primary.opacity(0.15)))
-            .padding(3)
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.brand, lineWidth: selected ? 2 : 0))
+    }
+}
+
+private struct CursorIcon: View {
+    var style: CursorStyle
+    var body: some View {
+        if let image = CursorArt.picture(style, height: 96) {
+            Image(decorative: image, scale: 1).resizable().interpolation(.high).frame(width: 24, height: 24)
+        } else {
+            Image(systemName: "eye.slash").foregroundStyle(.secondary)
+        }
     }
 }
 

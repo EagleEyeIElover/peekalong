@@ -74,6 +74,53 @@ final class MediaTests: XCTestCase {
         XCTAssertGreaterThan(c[0], 180); XCTAssertLessThan(c[2], 110)
     }
 
+    func testLibraryListsRenamesAndMigrates() async throws {
+        let r = try await fixture()
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("broken.peekalong"), withIntermediateDirectories: true)
+        try Recording.rename(r.url, to: "  Demo / one ")
+        let all = await Recording.all(in: dir)
+        XCTAssertEqual(all.count, 2)
+        XCTAssertEqual(all[0].title, "Demo / one")
+        XCTAssertEqual(all[0].duration ?? 0, 14, accuracy: 0.05)
+        XCTAssertNil(all[1].duration)
+        let thumbnail = try await Recording.thumbnail(r.url)
+        XCTAssertEqual(min(thumbnail.width, thumbnail.height), 400)
+
+        var old = r.project
+        old.version = 1
+        old.zooms = []
+        try Recording.write(old, to: r.url)
+        let reopened = try await Recording.load(r.url)
+        XCTAssertFalse(reopened.project.zooms!.isEmpty)
+        XCTAssertEqual(reopened.project.version, Project.currentVersion)
+    }
+
+    /// Counts pixels that differ from a frame with the cursor hidden.
+    func testCursorStyleAndSizeChangeThePicture() async throws {
+        var r = try await fixture()
+        r.project.strength = .off
+        let raw = AVURLAsset(url: r.movie), track = try await raw.loadTracks(withMediaType: .video)[0].trackID
+        func bytes(_ style: CursorStyle, _ size: Double) async throws -> [UInt8] {
+            r.project.style.cursor = style
+            r.project.style.cursorSize = size
+            let image = try await frame(raw, 1, r.composition(track: track, shortSide: 500))
+            var px = [UInt8](repeating: 0, count: image.width * image.height * 4)
+            CGContext(data: &px, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                      space: image.colorSpace!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                .draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return px
+        }
+        let hidden = try await bytes(.hidden, 1)
+        func area(_ style: CursorStyle, _ size: Double) async throws -> Int {
+            zip(try await bytes(style, size), hidden).reduce(0) { $0 + (abs(Int($1.0) - Int($1.1)) > 12 ? 1 : 0) }
+        }
+        for style in CursorStyle.allCases where style != .hidden {
+            let small = try await area(style, 1), large = try await area(style, 3)
+            XCTAssertGreaterThan(small, 50, "\(style)")
+            XCTAssertGreaterThan(large, small * 5, "\(style)")
+        }
+    }
+
     @MainActor func testEventRecorderWritesALoadableLog() async throws {
         let url = dir.appendingPathComponent("events.txt")
         let recorder = try EventRecorder(url: url, area: .fixed(CGRect(x: 0, y: 0, width: 100_000, height: 100_000)))
