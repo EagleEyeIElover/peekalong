@@ -22,7 +22,7 @@ public enum CaptionArt {
 
     /// The caption alone on a clear background, as wide as the picture.
     public static func strip(_ caption: Caption, at t: Double, look: CaptionLook, canvas: CGSize) -> CGImage? {
-        let size = min(canvas.width, canvas.height) * 0.05 * look.size
+        let size: CGFloat = min(canvas.width, canvas.height) * 0.05 * CGFloat(look.size)
         let weight: NSFont.Weight = look.style == .bold ? .black : .semibold
         let font = NSFont.systemFont(ofSize: size, weight: weight), ink = NSColor(srgbRed: 0.1, green: 0.1, blue: 0.12, alpha: 1)
         let color = look.style == .paper ? ink : NSColor.white
@@ -53,8 +53,10 @@ public enum CaptionArt {
         }
         let widths = rows.map { ($0.last?.x ?? 0) + ($0.last?.width ?? 0) }, widest = widths.max() ?? 0
         guard widest > 0 else { return nil }
-        let pad = CGSize(width: size * 0.55, height: size * 0.3), margin = size * 0.7 // room for shadows and movement
-        let block = CGSize(width: widest + 2 * pad.width, height: rowHeight * CGFloat(rows.count) + 2 * pad.height)
+        let pad = CGSize(width: size * 0.55, height: size * 0.3)
+        let margin: CGFloat = size * 0.7 // room for shadows and movement
+        let text: CGFloat = rowHeight * CGFloat(rows.count)
+        let block = CGRect(x: 0, y: 0, width: widest, height: text).insetBy(dx: -pad.width, dy: -pad.height).size
         let full = CGSize(width: ceil(block.width + 2 * margin), height: ceil(block.height + 2 * margin))
 
         func ease(_ u: Double) -> CGFloat { let v = min(max(u, 0), 1); return CGFloat(1 - pow(1 - v, 3)) }
