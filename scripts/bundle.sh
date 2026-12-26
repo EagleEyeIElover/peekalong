@@ -5,7 +5,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 CONFIG=${1:-release}
-VERSION=${VERSION:-0.2.0}
+VERSION=${VERSION:-0.3.0}
 ARCHS=${ARCHS:-} # for example "--arch arm64 --arch x86_64"
 /usr/bin/xcrun swift build -c "$CONFIG" $ARCHS --product Peekalong
 APP=dist/Peekalong.app
@@ -32,6 +32,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>Peekalong adds your voice to recordings when you turn the microphone on.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Peekalong turns speech in a recording into captions, on this Mac.</string>
 </dict></plist>
 PLIST
 cat > .build/entitlements.plist <<PLIST

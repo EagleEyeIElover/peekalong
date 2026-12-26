@@ -39,6 +39,10 @@ public struct Recording: Sendable {
             project.version = Project.currentVersion
             project.zooms = AutoZoom.plan(cursor: cursor, keys: log.keys, duration: duration, strength: project.strength)
         }
+        if project.clips == nil {
+            project.clips = [project.trim.map { Clip(start: $0.start, end: $0.end) } ?? Clip(start: 0, end: duration)].cleaned(duration: duration)
+            project.trim = nil
+        }
         let recording = Recording(url: url, project: project, log: log, cursor: cursor, duration: duration, size: size)
         if saving { try recording.save() }
         return recording
@@ -104,7 +108,7 @@ public struct Recording: Sendable {
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw LoadError.noVideo }
         let generator = AVAssetImageGenerator(asset: asset)
         generator.videoComposition = recording.composition(track: track.trackID, shortSide: 400)
-        let image = try await generator.image(at: CMTime(seconds: recording.trim.start, preferredTimescale: 600)).image
+        let image = try await generator.image(at: CMTime(seconds: recording.clips[0].start, preferredTimescale: 600)).image
         if let file = CGImageDestinationCreateWithURL(cache as CFURL, "public.jpeg" as CFString, 1, nil) {
             CGImageDestinationAddImage(file, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
             CGImageDestinationFinalize(file)
@@ -120,11 +124,12 @@ public struct Recording: Sendable {
         try encoder.encode(project).write(to: Self.project(in: url), options: .atomic)
     }
 
-    public var trim: Trim {
-        guard let t = project.trim else { return Trim(start: 0, end: duration) }
-        let start = min(max(0, t.start), duration)
-        return Trim(start: start, end: min(max(start, t.end), duration))
+    /// The finished video, piece by piece. Never empty.
+    public var clips: [Clip] {
+        let clips = (project.clips ?? []).cleaned(duration: duration)
+        return clips.isEmpty ? [Clip(start: 0, end: duration)] : clips
     }
+    public var map: TimeMap { TimeMap(clips) }
 
     public func replan(_ strength: ZoomStrength) -> [ZoomSegment] {
         AutoZoom.plan(cursor: cursor, keys: log.keys, duration: duration, strength: strength)
@@ -133,6 +138,7 @@ public struct Recording: Sendable {
     public var scene: Scene {
         Scene(cursor: cursor,
               camera: CameraTrack(cursor: cursor, zooms: project.strength == .off ? [] : project.zooms ?? [], strength: project.strength),
-              style: project.style)
+              style: project.style,
+              captions: project.hidesCaptions == true ? [] : (project.captions ?? []).sorted { $0.start < $1.start })
     }
 }

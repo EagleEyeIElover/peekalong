@@ -8,7 +8,7 @@ import SwiftUI
 @MainActor
 final class Recorder: ObservableObject {
     enum State: Equatable {
-        case idle, starting, recording(Date), saving
+        case idle, starting, recording, saving
         var isBusy: Bool { self != .idle }
     }
     struct Choice: Identifiable, Hashable {
@@ -26,13 +26,14 @@ final class Recorder: ObservableObject {
     @AppStorage("strength") var strength = ZoomStrength.medium
     @AppStorage("microphone") var microphone = false
     @AppStorage("systemAudio") var systemAudio = true
+    @AppStorage("showsBars") var showsBars = true
 
     var onFinished: (URL) -> Void = { _ in }
     var openLibrary: () -> Void = {}
     /// The recording being made, which the library shouldn't list yet.
     var activeFolder: URL? { engine?.folder }
     private var engine: CaptureEngine?
-    private var timer: Timer?
+    var isDisplay: Bool { if case .display = source { true } else { false } }
 
     var sourceName: String { (displays + windows).first { $0.source == source }?.name ?? "This display" }
 
@@ -86,15 +87,11 @@ final class Recorder: ObservableObject {
             if microphone, await !AVCaptureDevice.requestAccess(for: .audio) {
                 throw Problem("Microphone access is off. Turn it on in System Settings under Privacy & Security, or switch the microphone off here.")
             }
-            let engine = CaptureEngine(options: CaptureOptions(source: source, strength: strength, style: SavedStyle.current, systemAudio: systemAudio, microphone: microphone))
+            let engine = CaptureEngine(options: CaptureOptions(source: source, strength: strength, style: SavedStyle.current, systemAudio: systemAudio, microphone: microphone, showsBars: showsBars))
             engine.onInterrupted = { [weak self] in Task { @MainActor in await self?.stop(interrupted: true) } }
             try await engine.start()
             self.engine = engine
-            let since = Date()
-            state = .recording(since)
-            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { if case .recording = self?.state { self?.state = .recording(since) } }
-            }
+            state = .recording
         } catch {
             message = error.localizedDescription
             state = .idle
@@ -103,7 +100,6 @@ final class Recorder: ObservableObject {
 
     func stop(interrupted: Bool = false) async {
         guard case .recording = state, let engine else { return }
-        timer?.invalidate()
         state = .saving
         do {
             try await engine.stop()

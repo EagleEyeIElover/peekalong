@@ -42,7 +42,7 @@ final class MediaTests: XCTestCase {
 
     func testExportMatchesPreviewAndTrim() async throws {
         var r = try await fixture()
-        r.project.trim = Trim(start: 2, end: 10)
+        r.project.clips = [Clip(start: 2, end: 10)]
         let out = dir.appendingPathComponent("out.mp4")
         try await Exporter.export(r, to: out)
         let exported = AVURLAsset(url: out), raw = AVURLAsset(url: r.movie)
@@ -159,5 +159,121 @@ final class MediaTests: XCTestCase {
             do { try await task.value; XCTFail("expected cancellation") } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
         }
         XCTAssertEqual(try Data(contentsOf: out), Data("old".utf8))
+    }
+
+    private func colors(_ image: CGImage, _ at: [(Double, Double)]) -> [[Int]] { at.map { pixel(image, $0.0, $0.1) } }
+    private func far(_ a: [Int], _ b: [Int]) -> Int { zip(a, b).map { abs($0 - $1) }.max()! }
+
+    func testOldTrimBecomesAClip() async throws {
+        let r = try await fixture()
+        var old = r.project
+        old.clips = nil
+        old.trim = Trim(start: 2, end: 10)
+        try Recording.write(old, to: r.url)
+        let opened = try await Recording.load(r.url)
+        XCTAssertEqual(opened.clips.map(\.start), [2]); XCTAssertEqual(opened.clips.map(\.end), [10])
+        XCTAssertNil(opened.project.trim)
+    }
+
+    /// Reordered, repeated, sped up and muted pieces, cut in the middle of frames the still screen holds for ages.
+    func testClipsExportInOrderAtTheirSpeed() async throws {
+        var r = try await fixture()
+        r.project.clips = [Clip(start: 7.3, end: 9.3), Clip(start: 3.1, end: 6.1, speed: 2), Clip(start: 3.1, end: 4.1, speed: 0.5, isMuted: true), Clip(start: 0.33, end: 0.83)]
+        let out = dir.appendingPathComponent("clips.mp4"), map = r.map
+        XCTAssertEqual(map.duration, 6, accuracy: 1e-9)
+        try await Exporter.export(r, to: out)
+        let exported = AVURLAsset(url: out), raw = AVURLAsset(url: r.movie)
+        let length = try await exported.load(.duration).seconds
+        XCTAssertEqual(length, 6, accuracy: 0.06)
+        let track = try await raw.loadTracks(withMediaType: .video)[0].trackID, whole = r.composition(track: track, shortSide: 1080)
+        let spots = [(0.01, 0.01), (0.2, 0.25), (0.5, 0.5), (0.71, 0.63), (0.9, 0.9)]
+        for t in [0.02, 1.0, 1.97, 2.03, 2.8, 3.6, 5.2, 5.6, 5.95] {
+            let a = colors(try await frame(exported, t), spots)
+            // Exported frames land on 1/60 s steps, so compare with the step before too.
+            let near = [t, (t * 60).rounded(.down) / 60]
+            var best = 255
+            for n in near { best = min(best, zip(a, colors(try await frame(raw, map.source(at: n), whole), spots)).map { far($0, $1) }.max()!) }
+            XCTAssertLessThan(best, 25, "t=\(t)")
+        }
+        // Loudness: heard at normal and double speed, silent while muted.
+        let peaks = try await loudness(exported, length: 6)
+        XCTAssertGreaterThan(peaks[2], 1000); XCTAssertGreaterThan(peaks[5], 1000)
+        XCTAssertLessThan(peaks[9], 50); XCTAssertLessThan(peaks[8], 50)
+    }
+
+    /// The loudest sample in each half second.
+    private func loudness(_ asset: AVAsset, length: Double) async throws -> [Int] {
+        let reader = try AVAssetReader(asset: asset), track = try await asset.loadTracks(withMediaType: .audio)[0]
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
+                                                                             AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false, AVNumberOfChannelsKey: 1, AVSampleRateKey: 48_000])
+        reader.add(output)
+        reader.startReading()
+        var peaks = [Int](repeating: 0, count: Int(length * 2) + 2)
+        while let s = output.copyNextSampleBuffer() {
+            var samples = [Int16](repeating: 0, count: s.numSamples)
+            _ = samples.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(s.dataBuffer!, atOffset: 0, dataLength: $0.count, destination: $0.baseAddress!) }
+            for (i, v) in samples.enumerated() {
+                let slot = Int((s.presentationTimeStamp.seconds + Double(i) / 48_000) * 2)
+                if peaks.indices ~= slot { peaks[slot] = max(peaks[slot], abs(Int(v))) }
+            }
+        }
+        return peaks
+    }
+
+    func testShowcaseChangesOnlyTheSurroundingsWhileZoomed() async throws {
+        var r = try await fixture()
+        r.project.style.frame = .none
+        r.project.style.cursor = .hidden
+        r.project.style.showcaseSize = 0.4
+        r.project.zooms = [ZoomSegment(start: 2, end: 7, scale: 1.5, point: Fixture.targets[2])]
+        let raw = AVURLAsset(url: r.movie), track = try await raw.loadTracks(withMediaType: .video)[0].trackID
+        func shot(_ mode: Showcase, _ t: Double) async throws -> CGImage {
+            r.project.style.showcase = mode
+            return try await frame(raw, t, r.composition(track: track, shortSide: 500))
+        }
+        let edges = stride(from: 0.02, to: 0.98, by: 0.007).map { ($0, 0.06) }, middle = stride(from: 0.36, to: 0.64, by: 0.02).map { ($0, 0.5) }
+        let plain = try await shot(.off, 4.5), before = try await shot(.off, 1)
+        for mode in Showcase.allCases where mode != .off {
+            let on = try await shot(mode, 4.5), early = try await shot(mode, 1)
+            XCTAssertLessThan(zip(colors(on, middle), colors(plain, middle)).map { far($0, $1) }.max()!, 6, "\(mode)")
+            XCTAssertGreaterThan(zip(colors(on, edges), colors(plain, edges)).map { far($0, $1) }.max()!, 10, "\(mode)")
+            XCTAssertLessThan(zip(colors(early, edges), colors(before, edges)).map { far($0, $1) }.max()!, 3, "\(mode) must wait for a zoom")
+        }
+        r.project.zooms![0].showcase = false
+        let excluded = try await shot(.dim, 4.5)
+        XCTAssertLessThan(zip(colors(excluded, edges), colors(plain, edges)).map { far($0, $1) }.max()!, 3)
+    }
+
+    func testCaptionsAreDrawnOnlyWhileSpokenAndCanBeHidden() async throws {
+        var r = try await fixture()
+        r.project.strength = .off
+        r.project.captions = [Caption(words: [Word("Hello", start: 1, end: 1.5), Word("there", start: 1.5, end: 2)])]
+        let raw = AVURLAsset(url: r.movie), track = try await raw.loadTracks(withMediaType: .video)[0].trackID
+        func changed(_ t: Double) async throws -> Int {
+            let spots = stride(from: 0.35, to: 0.65, by: 0.01).flatMap { x in stride(from: 0.8, to: 1, by: 0.02).map { (x, $0) } }
+            let on = colors(try await frame(raw, t, r.composition(track: track, shortSide: 500)), spots)
+            var bare = r
+            bare.project.captions = nil
+            let off = colors(try await frame(raw, t, bare.composition(track: track, shortSide: 500)), spots)
+            return zip(on, off).filter { far($0, $1) > 12 }.count
+        }
+        for style in CaptionStyle.allCases {
+            for animation in CaptionAnimation.allCases {
+                r.project.style.captions.style = style
+                r.project.style.captions.animation = animation
+                let during = try await changed(1.7), before = try await changed(0.8)
+                XCTAssertGreaterThan(during, 5, "\(style) \(animation)"); XCTAssertEqual(before, 0)
+            }
+        }
+        r.project.hidesCaptions = true
+        let hidden = try await changed(1.7)
+        XCTAssertEqual(hidden, 0)
+    }
+
+    func testARecordingWithoutSoundSaysSo() async throws {
+        let url = dir.appendingPathComponent("silent.peekalong")
+        try await Fixture.make(at: url, duration: 2, audio: false)
+        let r = try await Recording.load(url)
+        do { _ = try await Transcriber.captions(for: r); XCTFail("expected an error") } catch Transcriber.Failure.noSound {}
     }
 }

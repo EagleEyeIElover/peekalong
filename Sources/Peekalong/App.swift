@@ -27,17 +27,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = MainMenu.make()
-        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength) // spaced like its neighbours
         item.button?.target = self
         item.button?.action = #selector(clicked)
-        item.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        item.button?.imagePosition = .imageOnly
         recorder.onFinished = { [weak self] in self?.edit($0) }
         recorder.openLibrary = { [weak self] in self?.showLibrary() }
         recorder.$state.sink { [weak self] in self?.show($0) }.store(in: &watching)
         hotKey = HotKey { [weak self] in self?.toggle() }
         #if DEBUG
+        if let i = CommandLine.arguments.firstIndex(of: "--capture") {
+            return Snapshot.capture(seconds: Double(CommandLine.arguments[i + 1])!, into: URL(fileURLWithPath: CommandLine.arguments[i + 2]))
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot") {
-            for state in [Recorder.State.recording(Date()), .idle] {
+            for state in [Recorder.State.recording, .idle] {
                 show(state)
                 let b = item.button!, image = b.cell!.imageRect(forBounds: b.bounds)
                 print("menu bar item: \(b.frame.width) pt wide, icon centred at \(image.midX)")
@@ -87,23 +90,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch state {
         case .idle:
             button.image = NSImage(systemSymbolName: "cursorarrow.rays", accessibilityDescription: "Peekalong")
-            // A square item is spaced like its neighbours. With the timer's layout the icon sits off to one side.
-            button.title = ""
-            button.imagePosition = .imageOnly
-            item.length = NSStatusItem.squareLength
             stopPill?.orderOut(nil)
             if recorder.message != nil { windowClosed(); showPopup() }
         case .starting:
             hidePopup()
-        case .recording(let since):
+        case .recording:
             button.image = NSImage(systemSymbolName: "stop.fill", accessibilityDescription: "Stop recording")
-            button.imagePosition = .imageLeading
-            item.length = NSStatusItem.variableLength
-            button.title = " " + clock(-since.timeIntervalSinceNow)
-            if stopPill == nil { stopPill = FloatingPanel(StopPill(recorder: recorder) { [weak self] in self?.toggle() }, key: false) }
+            if stopPill == nil { stopPill = FloatingPanel(StopPill { [weak self] in self?.toggle() }, key: false) }
             if stopPill?.isVisible == false { stopPill?.placeAtBottom() }
         case .saving:
-            button.title = " Saving"
+            button.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "Saving")
             // Claim the front now, while the person's click or shortcut still counts as a request to open something.
             NSApp.setActivationPolicy(.regular)
             NSApp.activate(ignoringOtherApps: true)
@@ -213,6 +209,26 @@ enum MainMenu {
             NSMenuItem(title: "About Peekalong", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: ""),
             .separator(),
             NSMenuItem(title: "Quit Peekalong", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"),
+        ])
+        func item(_ title: String, _ action: Selector, _ key: String, _ modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+            let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            i.keyEquivalentModifierMask = modifiers
+            return i
+        }
+        // These reach a text field while typing in one, and the editor window otherwise.
+        add("Edit", [
+            item("Undo", #selector(EditorPanel.undo(_:)), "z"),
+            item("Redo", #selector(EditorPanel.redo(_:)), "z", [.command, .shift]),
+            .separator(),
+            item("Cut", #selector(NSText.cut(_:)), "x"),
+            item("Copy", #selector(NSText.copy(_:)), "c"),
+            item("Paste", #selector(NSText.paste(_:)), "v"),
+            item("Duplicate", #selector(EditorPanel.duplicateClip(_:)), "d"),
+            item("Select All", #selector(NSText.selectAll(_:)), "a"),
+            .separator(),
+            item("Split at Playhead", #selector(EditorPanel.splitClip(_:)), "b"),
+            item("Trim Start to Playhead", #selector(EditorPanel.trimStart(_:)), "[", []),
+            item("Trim End to Playhead", #selector(EditorPanel.trimEnd(_:)), "]", []),
         ])
         add("Window", [
             NSMenuItem(title: "Library", action: #selector(AppDelegate.showLibrary), keyEquivalent: "l"),

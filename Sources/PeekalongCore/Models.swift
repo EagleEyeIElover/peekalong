@@ -51,8 +51,13 @@ public struct ZoomSegment: Codable, Equatable, Identifiable, Sendable {
     public var start: Double
     public var end: Double
     public var scale: Double
+    /// A fixed place to look at, 0...1 from the top left. `nil` follows the cursor.
+    public var point: V2?
+    /// `false` leaves this zoom out of showcase mode.
+    public var showcase: Bool?
 
-    public init(id: UUID = UUID(), start: Double, end: Double, scale: Double) {
+    public init(id: UUID = UUID(), start: Double, end: Double, scale: Double, point: V2? = nil) {
+        self.point = point
         self.id = id
         self.start = start
         self.end = end
@@ -106,6 +111,11 @@ public struct Style: Codable, Equatable, Sendable {
     /// 1 is the normal size.
     public var cursorSize = 1.0
     public static let cursorSizes = 0.5...3.0
+    public var showcase = Showcase.off
+    /// Size of the area left clear, as a fraction of the view.
+    public var showcaseSize = 0.5
+    public static let showcaseSizes = 0.2...0.9
+    public var captions = CaptionLook()
 
     public init() {}
 
@@ -115,6 +125,9 @@ public struct Style: Codable, Equatable, Sendable {
         frame = (try? c.decode(FrameStyle.self, forKey: .frame)) ?? frame
         backdrop = (try? c.decode(Backdrop.self, forKey: .backdrop)) ?? backdrop
         cursor = (try? c.decode(CursorStyle.self, forKey: .cursor)) ?? cursor
+        showcase = (try? c.decode(Showcase.self, forKey: .showcase)) ?? showcase
+        showcaseSize = clamp((try? c.decode(Double.self, forKey: .showcaseSize)) ?? 0.5, 0.2, 0.9)
+        captions = (try? c.decode(CaptionLook.self, forKey: .captions)) ?? captions
         cursorSize = clamp((try? c.decode(Double.self, forKey: .cursorSize)) ?? 1, 0.5, 3)
     }
 }
@@ -132,7 +145,12 @@ public struct Project: Codable, Equatable, Sendable {
     public var style = Style()
     /// `nil` until the recording is first opened; then planned from the event log.
     public var zooms: [ZoomSegment]?
+    /// Used before there were clips. Turned into a clip on opening.
     public var trim: Trim?
+    /// The finished video, in order. `nil` means the whole recording.
+    public var clips: [Clip]?
+    public var captions: [Caption]?
+    public var hidesCaptions: Bool?
 
     public init(created: Date = Date(), strength: ZoomStrength, style: Style = Style()) {
         self.created = created

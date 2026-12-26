@@ -10,16 +10,13 @@ public enum Exporter {
     /// Writes an MP4. The file appears at `destination` only once it is complete.
     public static func export(_ recording: Recording, to destination: URL, size: ExportSize = .hd, fps: Int32 = 60,
                               progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws {
-        let trim = recording.trim
-        guard trim.duration > 0 else { throw CocoaError(.fileWriteUnknown) }
-        let asset = AVURLAsset(url: recording.movie, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let timeline = try await recording.timeline(), asset = timeline.asset, length = timeline.map.duration
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw Recording.LoadError.noVideo }
-        let audio = try await asset.loadTracks(withMediaType: .audio)
-        let composition = recording.composition(track: track.trackID, shortSide: size.shortSide, fps: fps)
+        let audio = try await asset.loadTracks(withMediaType: .audio).filter { !$0.segments.isEmpty }
+        let composition = recording.composition(track: track.trackID, shortSide: size.shortSide, fps: fps, map: timeline.map)
 
         let reader = try AVAssetReader(asset: asset)
-        let start = CMTime(seconds: trim.start, preferredTimescale: 60_000)
-        reader.timeRange = CMTimeRange(start: start, duration: CMTime(seconds: trim.duration, preferredTimescale: 60_000))
+        reader.timeRange = CMTimeRange(start: .zero, duration: CMTime(seconds: length, preferredTimescale: 60_000))
         let frames = AVAssetReaderVideoCompositionOutput(videoTracks: [track], videoSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
         ])
@@ -46,6 +43,7 @@ public enum Exporter {
         var pairs: [(AVAssetReaderOutput, AVAssetWriterInput)] = [(frames, video)]
         if !audio.isEmpty {
             let mix = AVAssetReaderAudioMixOutput(audioTracks: audio, audioSettings: nil)
+            mix.audioTimePitchAlgorithm = .spectral // voices keep their pitch when sped up
             reader.add(mix)
             let input = AVAssetWriterInput(mediaType: .audio, outputSettings: aac(channels: 2))
             writer.add(input)
@@ -54,11 +52,11 @@ public enum Exporter {
 
         guard reader.startReading() else { throw reader.error ?? CocoaError(.fileReadUnknown) }
         guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
-        writer.startSession(atSourceTime: start)
+        writer.startSession(atSourceTime: .zero)
 
         let pumps = pairs.enumerated().map { index, pair in
             Pump(output: pair.0, input: pair.1,
-                 report: index == 0 ? { progress(min(1, ($0 - trim.start) / trim.duration)) } : nil)
+                 report: index == 0 ? { progress(min(1, $0 / length)) } : nil)
         }
         // If one side fails the other would wait for it forever, so stop them together.
         for pump in pumps { pump.onFailure = { [weak pump] in for other in pumps where other !== pump { other.stop() } } }
