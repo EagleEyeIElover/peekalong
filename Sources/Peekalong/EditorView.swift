@@ -3,25 +3,88 @@ import PeekalongCore
 import PeekalongMedia
 import SwiftUI
 
+/// The editor's window. Handles editing keys, unless someone is typing in a text field.
+@MainActor
+final class EditorPanel: NSWindow {
+    var model: EditorModel!
+    private var isTyping: Bool { firstResponder is NSText }
+    #if DEBUG
+    /// Lets checks click in the window while the Mac is locked, when nothing can be active.
+    static var pretendKey = false
+    override var isKeyWindow: Bool { Self.pretendKey || super.isKeyWindow }
+    #endif
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if !isTyping, modifiers == .command {
+            switch event.charactersIgnoringModifiers {
+            case "x": model.cutClip(); return true
+            case "c": model.copyClip(); return true
+            case "v": model.paste(); return true
+            default: break
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let far = event.modifierFlags.contains(.shift)
+        switch event.keyCode {
+        case 49: if !event.isARepeat { model.togglePlay() } // space
+        case 51, 117: model.deleteSelected()
+        case 123: model.pause(); model.seek(model.time - (far ? 1 : 1 / 30.0))
+        case 124: model.pause(); model.seek(model.time + (far ? 1 : 1 / 30.0))
+        case 53: model.select(nil)
+        default: super.keyDown(with: event)
+        }
+    }
+
+    @objc func undo(_ sender: Any?) { if let text = typingUndo, text.canUndo { text.undo() } else { model.undo() } }
+    @objc func redo(_ sender: Any?) { if let text = typingUndo, text.canRedo { text.redo() } else { model.redo() } }
+    private var typingUndo: UndoManager? { isTyping ? firstResponder?.undoManager : nil }
+    @objc func cut(_ sender: Any?) { model.cutClip() }
+    @objc func copy(_ sender: Any?) { model.copyClip() }
+    @objc func paste(_ sender: Any?) { model.paste() }
+    @objc func duplicateClip(_ sender: Any?) { model.duplicate() }
+    @objc func splitClip(_ sender: Any?) { model.split() }
+    @objc func trimStart(_ sender: Any?) { model.trimToPlayhead(start: true) }
+    @objc func trimEnd(_ sender: Any?) { model.trimToPlayhead(start: false) }
+
+    override func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(undo(_:)): model.canUndo || typingUndo?.canUndo == true
+        case #selector(redo(_:)): model.canRedo || typingUndo?.canRedo == true
+        case #selector(cut(_:)): model.selectedClip != nil && model.canDelete
+        case #selector(copy(_:)), #selector(duplicateClip(_:)): model.selectedClip != nil
+        case #selector(paste(_:)): model.canPaste
+        case #selector(splitClip(_:)): model.canSplit
+        // These are plain keys, which must still type a bracket in a caption.
+        case #selector(trimStart(_:)), #selector(trimEnd(_:)): model.canSplit && !isTyping
+        default: super.validateMenuItem(item)
+        }
+    }
+}
+
 @MainActor
 final class EditorWindow: NSObject, NSWindowDelegate {
-    private let window: NSWindow
-    private let model: EditorModel
+    private let window: EditorPanel
+    let model: EditorModel
     private let onClose: () -> Void
 
     init(recording: Recording, onTrash: @escaping () -> Void, onLibrary: @escaping () -> Void, onClose: @escaping () -> Void) {
         self.onClose = onClose
         let model = EditorModel(recording)
         self.model = model
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 760),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window = EditorPanel(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 780),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init()
+        window.model = model
         window.title = recording.title
         window.isReleasedWhenClosed = false
         window.delegate = self
         let view = EditorView(model: model, trash: onTrash, library: onLibrary)
         window.contentView = NSHostingView(rootView: view.tint(.brand))
-        window.contentMinSize = NSSize(width: 760, height: 560)
+        window.contentMinSize = NSSize(width: 960, height: 620)
         window.center()
     }
 
@@ -31,7 +94,7 @@ final class EditorWindow: NSObject, NSWindowDelegate {
     var previewState: String {
         func find(_ v: NSView) -> AVPlayerLayer? { v.layer as? AVPlayerLayer ?? v.subviews.lazy.compactMap(find).first }
         guard let l = find(content) else { return "no player layer" }
-        return "ready=\(l.isReadyForDisplay) video=\(l.videoRect) item error=\(String(describing: l.player?.currentItem?.error))"
+        return "ready=\(l.isReadyForDisplay) video=\(l.videoRect) at=\(l.player?.currentTime().seconds ?? -1) cover=\(model.cover != nil) item error=\(String(describing: l.player?.currentItem?.error))"
     }
     #endif
 
@@ -51,48 +114,68 @@ struct EditorView: View {
     var trash: () -> Void
     var library: () -> Void
     @State private var confirmingTrash = false
-
-    private var project: Project { model.recording.project }
+    /// 1 fits the whole video in the window.
+    @State private var magnification = 1.0
 
     var body: some View {
         VStack(spacing: 0) {
-            PlayerView(player: model.player)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(20)
-                .contentShape(Rectangle())
-                .onTapGesture { model.togglePlay() }
-                .accessibilityLabel("Preview")
-            VStack(spacing: 14) {
-                transport
-                Timeline(model: model)
+            HStack(spacing: 0) {
+                preview.padding(20)
                 Divider()
-                options
+                VStack(spacing: 0) {
+                    Inspector(model: model)
+                    Divider()
+                    saving.padding(14)
+                }
+                .frame(width: 290)
+            }
+            Divider()
+            VStack(spacing: 10) {
+                toolbar
+                EditTimeline(model: model, playhead: model.playhead, magnification: magnification)
             }
             .padding(.horizontal, 20)
-            .padding(.bottom, 16)
+            .padding(.vertical, 12)
         }
-        .frame(minWidth: 760, minHeight: 560)
+        .frame(minWidth: 960, minHeight: 620)
         .background(Color(nsColor: .windowBackgroundColor))
-        .onDeleteCommand { model.removeSelected() }
         .confirmationDialog("Move this recording to the Trash?", isPresented: $confirmingTrash) {
             Button("Move to Trash", role: .destructive, action: trash)
         } message: { Text("Videos you already saved are not affected.") }
     }
 
-    private var transport: some View {
-        HStack(spacing: 12) {
-            Button(action: library) { Label("Library", systemImage: "square.grid.2x2") }
-                .help("See all your recordings")
+    private var preview: some View {
+        GeometryReader { g in
+            PlayerView(player: model.player)
+                .overlay { if let cover = model.cover { Image(decorative: cover, scale: 1).resizable().scaledToFit() } }
+                .contentShape(Rectangle())
+                .onTapGesture { p in
+                    let canvas = model.recording.canvas(shortSide: 1000), k = min(g.size.width / canvas.width, g.size.height / canvas.height)
+                    let size = CGSize(width: canvas.width * k, height: canvas.height * k)
+                    model.clickedPreview(V2((p.x - (g.size.width - size.width) / 2) / size.width, (p.y - (g.size.height - size.height) / 2) / size.height))
+                }
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Preview")
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 8) {
+            Button(action: library) { Label("Library", systemImage: "square.grid.2x2") }.help("See all your recordings")
             Button { model.togglePlay() } label: { Image(systemName: model.isPlaying ? "pause.fill" : "play.fill").frame(width: 18) }
-                .keyboardShortcut(.space, modifiers: [])
                 .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
-            Text("\(clock(model.time - model.trim.start)) of \(clock(model.trim.duration.rounded()))").monospacedDigit().foregroundStyle(.secondary)
-            Spacer()
-            Button("Remove Zoom") { model.removeSelected() }.disabled(model.selection == nil)
-            Button("Add Zoom") { model.addZoom() }.disabled(!model.canAddZoom)
-                .help("Add a zoom at the playhead")
+                .help("Play or pause (Space)")
+            Clock(playhead: model.playhead, total: model.map.duration)
+            Spacer(minLength: 8)
+            PlayheadButtons(model: model, playhead: model.playhead)
+            icon("Undo", "arrow.uturn.backward", "⌘Z", model.canUndo) { model.undo() }
+            icon("Redo", "arrow.uturn.forward", "⇧⌘Z", model.canRedo) { model.redo() }
+            Spacer(minLength: 8)
+            Slider(value: $magnification, in: 1...12) { Text("Timeline size") } minimumValueLabel: { Image(systemName: "minus.magnifyingglass") } maximumValueLabel: { Image(systemName: "plus.magnifyingglass") }
+                .labelsHidden().frame(width: 120).foregroundStyle(.secondary).tint(.secondary)
+                .help("Stretch the timeline for finer edits")
             Menu {
-                Button("Plan Zooms Again") { model.resetZooms() }.disabled(project.strength == .off)
+                Button("Plan Zooms Again") { model.resetZooms() }.disabled(model.recording.project.strength == .off)
                 Divider()
                 Button("Move Recording to Trash…") { confirmingTrash = true }
             } label: { Image(systemName: "ellipsis") }
@@ -103,80 +186,68 @@ struct EditorView: View {
         .tint(.primary)
     }
 
-    private var options: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 18) {
-                Picker("Zoom", selection: Binding(get: { project.strength }, set: model.setStrength)) {
-                    ForEach(ZoomStrength.allCases, id: \.self) { Text($0.label) }
-                }.fixedSize()
-                HStack(spacing: 4) {
-                    Text("Cursor").padding(.trailing, 4)
-                    ForEach(CursorStyle.allCases, id: \.self) { c in
-                        choice("\(c.rawValue.capitalized) cursor", c == project.style.cursor) { model.setCursor(c) } label: { CursorIcon(style: c) }
-                    }
-                }
-                Slider(value: Binding(get: { project.style.cursorSize }, set: model.setCursorSize), in: Style.cursorSizes) { Text("Size") }
-                    .frame(width: 170)
-                    .disabled(project.style.cursor == .hidden)
-                    .accessibilityLabel("Cursor size")
-                    .accessibilityValue(String(format: "%.1f times", project.style.cursorSize))
-                Spacer(minLength: 0)
-            }
-            HStack(spacing: 18) {
-                Picker("Frame", selection: Binding(get: { project.style.frame }, set: model.setFrame)) {
-                    ForEach(FrameStyle.allCases, id: \.self) { Text($0.rawValue.capitalized) }
-                }.fixedSize()
-                if project.style.frame != .none {
-                    HStack(spacing: 4) {
-                        ForEach(Backdrop.allCases, id: \.self) { b in
-                            choice("\(b.rawValue.capitalized) backdrop", b == project.style.backdrop) { model.setBackdrop(b) } label: { Swatch(backdrop: b) }
-                        }
-                    }
-                }
-                Spacer(minLength: 0)
-                saving
-            }
-        }
-    }
-
-    private func choice(_ name: String, _ selected: Bool, _ pick: @escaping () -> Void, @ViewBuilder label: () -> some View) -> some View {
-        Button(action: pick) {
-            label().frame(width: 24, height: 24).padding(3)
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.brand, lineWidth: selected ? 2 : 0))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(name)
-        .accessibilityLabel(name)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+    private func icon(_ name: String, _ symbol: String, _ keys: String, _ enabled: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: symbol) }.disabled(!enabled).help("\(name) (\(keys))").accessibilityLabel(name)
     }
 
     @ViewBuilder private var saving: some View {
-        switch model.export {
-        case .running(let p):
-            ProgressView(value: p).frame(width: 130).accessibilityLabel("Saving")
-            Button("Cancel") { model.cancelExport() }
-        default:
+        VStack(alignment: .leading, spacing: 8) {
             switch model.export {
-            case .saved(let url): Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }.buttonStyle(.link)
-            case .copied: Text("Copied").foregroundStyle(.secondary)
-            case .failed(let why): Text(why).foregroundStyle(.red).lineLimit(2).help(why)
-            default: EmptyView()
+            case .running(let p):
+                HStack {
+                    ProgressView(value: p).accessibilityLabel("Saving")
+                    Button("Cancel") { model.cancelExport() }
+                }
+            default:
+                switch model.export {
+                case .saved(let url): Button("Saved. Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }.buttonStyle(.link)
+                case .copied: Text("Copied, ready to paste").foregroundStyle(.secondary)
+                case .failed(let why): Text(why).foregroundStyle(.red).lineLimit(3).help(why)
+                default: EmptyView()
+                }
+                HStack {
+                    Button("Copy Video") { model.copyVideo() }.tint(.primary).help("Copy the finished video, ready to paste into another app")
+                    Spacer()
+                    Menu("Save Video") {
+                        Button("Up to 1080p") { model.save(.hd) }
+                        Button("Full size") { model.save(.full) }
+                    } primaryAction: { model.save(.hd) }
+                        .menuStyle(.button)
+                        .buttonStyle(.borderedProminent)
+                        .fixedSize()
+                        .keyboardShortcut("s")
+                }
             }
-            Button("Copy") { model.copy() }.tint(.primary).help("Copy the finished video, ready to paste")
-            Menu("Save") {
-                Button("Up to 1080p") { model.save(.hd) }
-                Button("Full size") { model.save(.full) }
-            } primaryAction: { model.save(.hd) }
-                .menuStyle(.button)
-                .buttonStyle(.borderedProminent)
-                .fixedSize()
-                .keyboardShortcut("s")
         }
     }
 }
 
-private struct Swatch: View {
+private struct Clock: View {
+    @ObservedObject var playhead: Playhead
+    var total: Double
+    var body: some View {
+        Text("\(clock(playhead.time)) of \(clock(total.rounded()))").monospacedDigit().foregroundStyle(.secondary).fixedSize()
+    }
+}
+
+/// The editing buttons, some of which depend on where the playhead is.
+private struct PlayheadButtons: View {
+    @ObservedObject var model: EditorModel
+    @ObservedObject var playhead: Playhead
+
+    var body: some View {
+        button("Split", "scissors", "Cut the clip in two at the playhead (⌘B)", model.canSplit) { model.split() }
+        button("Copy", "doc.on.doc", "Copy the selected clip (⌘C)", model.selectedClip != nil) { model.copyClip() }
+        button("Paste", "doc.on.clipboard", "Paste at the playhead (⌘V)", model.canPaste) { model.paste() }
+        button("Delete", "trash", "Delete what is selected (Delete)", model.canDelete) { model.deleteSelected() }
+        button("Add Zoom", "plus.magnifyingglass", "Add a zoom at the playhead", model.canAddZoom) { model.addZoom() }
+    }
+    private func button(_ name: String, _ symbol: String, _ help: String, _ enabled: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Label(name, systemImage: symbol) }.disabled(!enabled).help(help).fixedSize()
+    }
+}
+
+struct Swatch: View {
     var backdrop: Backdrop
 
     private func color(_ hex: UInt32) -> Color {
@@ -191,7 +262,7 @@ private struct Swatch: View {
     }
 }
 
-private struct CursorIcon: View {
+struct CursorIcon: View {
     var style: CursorStyle
     var body: some View {
         if let image = CursorArt.picture(style, height: 96) {
@@ -202,7 +273,7 @@ private struct CursorIcon: View {
     }
 }
 
-private struct PlayerView: NSViewRepresentable {
+struct PlayerView: NSViewRepresentable {
     let player: AVPlayer
     final class LayerView: NSView {
         override func makeBackingLayer() -> CALayer { AVPlayerLayer() }
@@ -214,107 +285,4 @@ private struct PlayerView: NSViewRepresentable {
         return view
     }
     func updateNSView(_ view: LayerView, context: Context) {}
-}
-
-/// A filmstrip with trim handles, and the zooms beneath it.
-private struct Timeline: View {
-    @ObservedObject var model: EditorModel
-    @State private var dragged: ZoomSegment?
-    private let strip = 52.0, lane = 24.0, space = "timeline"
-
-    var body: some View {
-        GeometryReader { g in
-            let width = g.size.width, perSecond = width / max(model.recording.duration, 0.001)
-            VStack(alignment: .leading, spacing: 6) {
-                film(width, perSecond)
-                ZStack(alignment: .topLeading) {
-                    RoundedRectangle(cornerRadius: 6).fill(.primary.opacity(0.05))
-                    if model.zooms.isEmpty {
-                        Text("No zooms. Use Add Zoom to place one at the playhead.").font(.callout).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    ForEach(model.zooms) { block($0, perSecond) }
-                }
-                .frame(height: lane)
-                .opacity(model.recording.project.strength == .off ? 0.35 : 1)
-            }
-            .overlay(alignment: .topLeading) {
-                Capsule().fill(.primary).frame(width: 2, height: strip + lane + 6)
-                    .offset(x: min(width - 2, model.time * perSecond)).allowsHitTesting(false).accessibilityHidden(true)
-            }
-            .coordinateSpace(name: space)
-        }
-        .frame(height: strip + lane + 6)
-    }
-
-    private func film(_ width: Double, _ perSecond: Double) -> some View {
-        let from = model.trim.start * perSecond, to = model.trim.end * perSecond
-        return ZStack(alignment: .topLeading) {
-            HStack(spacing: 0) {
-                ForEach(Array(model.thumbnails.enumerated()), id: \.offset) { _, image in
-                    Image(decorative: image, scale: 1).resizable().scaledToFill().frame(width: width / 14, height: strip).clipped()
-                }
-            }
-            .frame(width: width, height: strip, alignment: .leading)
-            .background(.primary.opacity(0.08))
-            Rectangle().fill(.black.opacity(0.55)).frame(width: max(0, from), height: strip)
-            Rectangle().fill(.black.opacity(0.55)).frame(width: max(0, width - to), height: strip).offset(x: to)
-            RoundedRectangle(cornerRadius: 6).strokeBorder(Color.brand, lineWidth: 2)
-                .frame(width: max(0, to - from), height: strip).offset(x: from).allowsHitTesting(false)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-        .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named(space)).onChanged { model.selection = nil; model.seek($0.location.x / perSecond) })
-        .accessibilityElement()
-        .accessibilityLabel("Playhead")
-        .accessibilityValue(clock(model.time))
-        .accessibilityAdjustableAction { model.seek(model.time + ($0 == .increment ? 1 : -1)) }
-        .overlay(alignment: .topLeading) { handle("Start", from) { model.setTrim(start: $0 / perSecond) } step: { model.setTrim(start: model.trim.start + $0) } }
-        .overlay(alignment: .topLeading) { handle("End", to - 12) { model.setTrim(end: $0 / perSecond) } step: { model.setTrim(end: model.trim.end + $0) } }
-    }
-
-    private func handle(_ name: String, _ x: Double, drag: @escaping (Double) -> Void, step: @escaping (Double) -> Void) -> some View {
-        RoundedRectangle(cornerRadius: 4).fill(Color.brand).frame(width: 12, height: strip)
-            .overlay(Capsule().fill(.white).frame(width: 2, height: 16))
-            .contentShape(Rectangle().inset(by: -4))
-            .offset(x: x)
-            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named(space)).onChanged { drag($0.location.x) })
-            .accessibilityElement()
-            .accessibilityLabel("Trim \(name.lowercased())")
-            .accessibilityValue(clock(name == "Start" ? model.trim.start : model.trim.end))
-            .accessibilityAdjustableAction { step($0 == .increment ? 0.5 : -0.5) }
-    }
-
-    private func block(_ zoom: ZoomSegment, _ perSecond: Double) -> some View {
-        let selected = model.selection == zoom.id, width = max(10, (zoom.end - zoom.start) * perSecond)
-        func edge(_ alignment: Alignment, _ apply: @escaping (ZoomSegment, Double) -> Void) -> some View {
-            Capsule().fill(selected ? .white : .clear).frame(width: 3, height: 10).padding(.horizontal, 4)
-                .frame(width: 10, height: lane).contentShape(Rectangle())
-                .highPriorityGesture(drag(zoom, perSecond, apply))
-                .frame(width: width, alignment: alignment)
-        }
-        return RoundedRectangle(cornerRadius: 6).fill(Color.brand.opacity(selected ? 1 : 0.8))
-            .frame(width: width, height: lane)
-            .overlay { if width > 70 { Text(String(format: "%.1f×", zoom.scale)).font(.caption).foregroundStyle(.white) } }
-            .contentShape(Rectangle())
-            .onTapGesture { model.selection = zoom.id }
-            .gesture(drag(zoom, perSecond) { model.moveZoom($0, by: $1) })
-            .overlay { edge(.leading) { model.resizeZoom($0, start: $1) } }
-            .overlay { edge(.trailing) { model.resizeZoom($0, end: $1) } }
-            .offset(x: zoom.start * perSecond)
-            .accessibilityElement()
-            .accessibilityLabel("Zoom from \(clock(zoom.start)) to \(clock(zoom.end))")
-            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-            .accessibilityAction { model.selection = zoom.id }
-            .accessibilityAdjustableAction { model.moveZoom(zoom, by: $0 == .increment ? 0.5 : -0.5) }
-    }
-
-    private func drag(_ zoom: ZoomSegment, _ perSecond: Double, _ apply: @escaping (ZoomSegment, Double) -> Void) -> some Gesture {
-        DragGesture(minimumDistance: 2, coordinateSpace: .named(space))
-            .onChanged {
-                if dragged?.id != zoom.id { dragged = zoom; model.selection = zoom.id }
-                if let dragged { apply(dragged, $0.translation.width / perSecond) }
-            }
-            .onEnded { _ in dragged = nil }
-    }
 }

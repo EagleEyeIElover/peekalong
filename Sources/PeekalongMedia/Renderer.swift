@@ -8,6 +8,8 @@ public struct Scene: Sendable {
     public var cursor: CursorTrack
     public var camera: CameraTrack
     public var style: Style
+    /// In order of start time.
+    public var captions: [Caption] = []
 }
 
 /// Where the recording sits in the finished picture.
@@ -41,6 +43,7 @@ final class FrameRenderer: @unchecked Sendable {
         context = MTLCreateSystemDefaultDevice().map { CIContext(mtlDevice: $0, options: options) } ?? CIContext(options: options)
     }
 
+    /// `t` is in the original recording's time.
     func render(_ source: CVPixelBuffer, at t: Double, scene: Scene, layout: Layout, to output: CVPixelBuffer) {
         let bounds = CGRect(origin: .zero, size: layout.canvas), box = layout.content
         let image = CIImage(cvPixelBuffer: source, options: [.colorSpace: NSNull()])
@@ -53,6 +56,11 @@ final class FrameRenderer: @unchecked Sendable {
         var picture = image.clampedToExtent()
             .transformed(by: CGAffineTransform(a: sx, b: 0, c: 0, d: sy, tx: box.minX - crop.minX * sx, ty: box.minY - crop.minY * sy),
                          highQualityDownsample: sx < 0.6)
+
+        let spot = scene.camera.spotlight(at: t)
+        if scene.style.showcase != .off, spot.amount > 0.001 {
+            picture = Showcaser.apply(scene.style, amount: spot.amount, around: (spot.point - view.origin) / view.size, to: picture, box: box)
+        }
 
         if let c = scene.cursor.sample(at: t), c.opacity > 0, let pointer = pointers[scene.style.cursor] ?? nil {
             let q = (c.point - view.origin) / view.size
@@ -76,6 +84,9 @@ final class FrameRenderer: @unchecked Sendable {
             picture = picture.applyingFilter("CIBlendWithMask", parameters: [
                 kCIInputBackgroundImageKey: art.backdrop, kCIInputMaskImageKey: art.mask,
             ])
+        }
+        if let text = CaptionArt.image(scene.captions, at: t, look: scene.style.captions, canvas: layout.canvas) {
+            picture = text.composited(over: picture)
         }
         context.render(picture, to: output, bounds: bounds, colorSpace: nil)
     }

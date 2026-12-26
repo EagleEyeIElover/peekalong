@@ -6,6 +6,7 @@ import PeekalongMedia
 let usage = """
 peekalong-cli fixture <folder.peekalong>          make a synthetic recording
 peekalong-cli render <folder.peekalong> <out.mp4> export it [--full]
+peekalong-cli captions <folder.peekalong>         transcribe it and save the captions
 peekalong-cli cursors <out.png>                   draw every cursor style
 peekalong-cli inspect <folder.peekalong> [step]    print cursor and view over time; changes nothing
 peekalong-cli score <events.txt> <seconds>        measure how well the view follows a cursor log
@@ -21,7 +22,13 @@ func fail(_ message: String) -> Never { FileHandle.standardError.write(Data((mes
     case ("render", 3...4):
         let recording = try await Recording.load(URL(fileURLWithPath: args[1])), start = Date()
         try await Exporter.export(recording, to: URL(fileURLWithPath: args[2]), size: args.contains("--full") ? .full : .hd)
-        print(String(format: "%.1f s of video in %.1f s, %d zooms", recording.trim.duration, -start.timeIntervalSinceNow, recording.project.zooms?.count ?? 0))
+        print(String(format: "%.1f s of video in %.1f s, %d zooms", recording.map.duration, -start.timeIntervalSinceNow, recording.project.zooms?.count ?? 0))
+    case ("captions", 2):
+        var recording = try await Recording.load(URL(fileURLWithPath: args[1]))
+        let captions = try await Transcriber.captions(for: recording)
+        recording.project.captions = captions
+        try recording.save()
+        for c in captions { print(String(format: "%6.2f-%.2f  ", c.start, c.end) + c.text) }
     case ("cursors", 2):
         let styles = CursorStyle.allCases.compactMap { CursorArt.picture($0, height: 200) }
         let g = CGContext(data: nil, width: 200 * styles.count, height: 200, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,

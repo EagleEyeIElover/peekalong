@@ -68,6 +68,12 @@ struct PopupView: View {
                 Text("Mac audio")
                 Toggle("Mac audio", isOn: $recorder.systemAudio).labelsHidden().frame(maxWidth: .infinity, alignment: .trailing)
             }
+            GridRow {
+                Text("Menu bar and Dock").foregroundStyle(recorder.isDisplay ? .primary : .secondary)
+                Toggle("Menu bar and Dock", isOn: $recorder.showsBars).labelsHidden().frame(maxWidth: .infinity, alignment: .trailing)
+                    .disabled(!recorder.isDisplay)
+            }
+            .help("Whether the menu bar and Dock appear in recordings of a whole display")
         }
         .toggleStyle(.switch)
         .controlSize(.regular)
@@ -96,7 +102,6 @@ struct PopupView: View {
 }
 
 struct StopPill: View {
-    @ObservedObject var recorder: Recorder
     var stop: () -> Void
 
     var body: some View {
@@ -104,12 +109,9 @@ struct StopPill: View {
             HStack(spacing: 9) {
                 RoundedRectangle(cornerRadius: 2.5).fill(Color.brand).frame(width: 12, height: 12)
                 Text("Stop").fontWeight(.medium)
-                if case .recording(let since) = recorder.state {
-                    Text(clock(-since.timeIntervalSinceNow)).monospacedDigit().foregroundStyle(.secondary)
-                }
             }
             .padding(.horizontal, 16)
-            .frame(width: 136, height: 36)
+            .frame(height: 36)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

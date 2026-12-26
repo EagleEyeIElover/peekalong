@@ -9,13 +9,16 @@ public struct CaptureOptions: Sendable {
     public var style: Style
     public var systemAudio: Bool
     public var microphone: Bool
+    /// Whether to record the menu bar and Dock. Only matters for a whole display.
+    public var showsBars: Bool
 
-    public init(source: Source, strength: ZoomStrength = .medium, style: Style = Style(), systemAudio: Bool = false, microphone: Bool = false) {
+    public init(source: Source, strength: ZoomStrength = .medium, style: Style = Style(), systemAudio: Bool = false, microphone: Bool = false, showsBars: Bool = true) {
         self.source = source
         self.strength = strength
         self.style = style
         self.systemAudio = systemAudio
         self.microphone = microphone
+        self.showsBars = showsBars
     }
 }
 
@@ -49,8 +52,15 @@ public final class CaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, AV
         switch options.source {
         case .display(let id):
             guard let display = content.displays.first(where: { $0.displayID == id }) else { throw CaptureError.sourceGone }
-            let ours = content.applications.filter { $0.processID == getpid() }
-            filter = SCContentFilter(display: display, excludingApplications: ours, exceptingWindows: [])
+            var hidden = content.applications.filter { $0.processID == getpid() }, kept: [SCWindow] = []
+            if !options.showsBars {
+                let bars = Self.barApplications(in: content)
+                hidden += bars
+                // The Dock app also draws the wallpaper, which has to stay.
+                kept = content.windows.filter { w in w.windowLayer < 0 && bars.contains { $0.processID == w.owningApplication?.processID } }
+            }
+            filter = SCContentFilter(display: display, excludingApplications: hidden, exceptingWindows: kept)
+            if !options.showsBars, #available(macOS 14.2, *) { filter.includeMenuBar = false }
             area = .fixed(CGDisplayBounds(id))
         case .window(let id):
             guard let window = content.windows.first(where: { $0.windowID == id }) else { throw CaptureError.sourceGone }
@@ -106,6 +116,17 @@ public final class CaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, AV
         }
         timer.resume()
         heartbeat = timer
+    }
+
+    /// The Dock, the system's menu bar items, and apps that live only in the menu bar.
+    private static func barApplications(in content: SCShareableContent) -> [SCRunningApplication] {
+        let system: Set = ["com.apple.dock", "com.apple.controlcenter", "com.apple.systemuiserver"]
+        return content.applications.filter { app in
+            if system.contains(app.bundleIdentifier) { return true }
+            let windows = content.windows.filter { $0.owningApplication?.processID == app.processID && $0.isOnScreen }
+            let inBar = windows.contains { $0.windowLayer == Int(CGWindowLevelForKey(.statusWindow)) && $0.frame.height <= 100 }
+            return inBar && !windows.contains { $0.windowLayer == 0 }
+        }
     }
 
     /// Stops and saves. Safe to call more than once; later calls wait for the first.

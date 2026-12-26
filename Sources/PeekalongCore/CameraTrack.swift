@@ -23,6 +23,10 @@ public struct CameraTrack: Sendable {
     private let dt = CursorTrack.dt
     private var logScale: [Double]
     private var anchor: [[Double]]
+    /// What the camera is looking at, which near an edge isn't the middle of the view.
+    private var target: [[Double]]
+    /// How far showcase mode has faded in, 0...1.
+    private var spotlight: [Double]
 
     public init(cursor: CursorTrack, zooms: [ZoomSegment], strength: ZoomStrength) {
         self.init(cursor: cursor.clamped, zooms: zooms, config: strength.config)
@@ -32,16 +36,18 @@ public struct CameraTrack: Sendable {
         let n = c.count
         logScale = Array(repeating: 0, count: n)
         anchor = Array(repeating: Array(repeating: 0.5, count: n), count: 2)
+        target = anchor
+        spotlight = logScale
         guard n > 1, !zooms.isEmpty else { return }
         let dt = self.dt
         let zoomRadius = max(1, Int((cfg.transition / 8 / dt).rounded())), zoomWindow = 4 * zoomRadius
         let panRadius = max(1, Int((cfg.panWindow / 4 / dt).rounded()))
 
-        var nominal = Array(repeating: 1.0, count: n)
+        var nominal = Array(repeating: 1.0, count: n), fixed = [V2?](repeating: nil, count: n), shows = Array(repeating: false, count: n)
         for z in zooms where z.start.isFinite && z.end.isFinite && z.scale > 1 {
             let from = Int((clamp(z.start / dt, 0, Double(n))).rounded(.up)), to = Int(clamp(z.end / dt, -1, Double(n - 1)))
             guard from <= to else { continue }
-            for i in from...to { nominal[i] = z.scale }
+            for i in from...to { nominal[i] = z.scale; fixed[i] = z.point; shows[i] = z.showcase != false }
         }
 
         // Pan
@@ -51,7 +57,7 @@ public struct CameraTrack: Sendable {
         }
         guard !runs.isEmpty else { return }
         for axis in 0..<2 {
-            var path = Array(repeating: 0.5, count: n)
+            var path = Array(repeating: 0.5, count: n), looks = path
             for (r, run) in runs.enumerated() {
                 // Go in on where the cursor will be on arrival. After that, once it strays too far, centre on
                 // where it is about to settle. The delay puts the pan alongside the movement, not before it.
@@ -60,19 +66,22 @@ public struct CameraTrack: Sendable {
                     let from = min(i + Int(0.25 / dt), n - 1), to = min(i + Int(0.7 / dt), n - 1)
                     return c[from...to].reduce(0) { $0 + $1[axis] } / Double(to - from + 1)
                 }
-                var target = settling(arrival)
+                var target = settling(arrival), wasFixed = false
                 for i in run {
                     let k = 1 / nominal[i], now = i - delay
-                    if now >= arrival, abs(c[now][axis] - target) > cfg.slack * k { target = settling(now) }
+                    if let p = fixed[i] { target = p[axis]; wasFixed = true }
+                    else if wasFixed || (now >= arrival && abs(c[now][axis] - target) > cfg.slack * k) { target = settling(max(now, arrival)); wasFixed = false }
+                    looks[i] = target
                     path[i] = clamp((target - 0.5 * k) / (1 - k), 0, 1)
                 }
                 // Between zooms everything is visible, so the anchor can move unseen halfway through the gap.
                 let before = r == 0 ? 0 : (runs[r - 1].upperBound + run.lowerBound) / 2
                 let after = r == runs.count - 1 ? n : (run.upperBound + runs[r + 1].lowerBound) / 2
-                for i in before..<max(before, run.lowerBound) { path[i] = path[run.lowerBound] }
-                for i in min(run.upperBound + 1, after)..<after { path[i] = path[run.upperBound] }
+                for i in before..<max(before, run.lowerBound) { path[i] = path[run.lowerBound]; looks[i] = looks[run.lowerBound] }
+                for i in min(run.upperBound + 1, after)..<after { path[i] = path[run.upperBound]; looks[i] = looks[run.upperBound] }
             }
             anchor[axis] = smooth(path, panRadius).map { clamp($0, 0, 1) }
+            target[axis] = smooth(looks, panRadius)
         }
 
         // Scale, limited so the cursor stays in view. A smaller scale at the same anchor shows everything the
@@ -82,6 +91,7 @@ public struct CameraTrack: Sendable {
         // of view for an instant mid-flick is less distracting than the zoom pumping, so short losses don't count.
         let needed = (0..<n).map { i -> Double in
             var size = 0.0
+            if fixed[i] != nil { return 0 } // a chosen place matters more than the cursor
             for axis in 0..<2 {
                 let a = anchor[axis][i], x = clamp(c[i][axis], cfg.edge, 1 - cfg.edge)
                 if x < a { size = max(size, (a - x) / a) } else if x > a { size = max(size, (x - a) / (1 - a)) }
@@ -93,6 +103,15 @@ public struct CameraTrack: Sendable {
         cap[0] = 0
         cap[n - 1] = 0
         logScale = smooth(sliding(cap, zoomWindow, <), zoomRadius).map { max(0, $0) }
+        spotlight = smooth((0..<n).map { shows[$0] ? min(1, logScale[$0] / log(nominal[$0])) : 0 }, zoomRadius / 2)
+    }
+
+    /// The point being shown, in recording coordinates, and how strongly to single it out.
+    public func spotlight(at t: Double) -> (point: V2, amount: Double) {
+        guard let last = logScale.indices.last, t.isFinite else { return (V2(0.5, 0.5), 0) }
+        let u = clamp(t / dt, 0, Double(last)), i = Int(u), j = min(i + 1, last), f = u - Double(i)
+        func at(_ v: [Double]) -> Double { v[i] + (v[j] - v[i]) * f }
+        return (V2(at(target[0]), at(target[1])), clamp(at(spotlight), 0, 1))
     }
 
     /// A pure function of time, so scrubbing and any export frame rate agree.

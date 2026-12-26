@@ -8,10 +8,13 @@ This is an independent, clean-room project. It is based on publicly documented b
 
 **v1**
 - Popup: source (display or window), zoom strength, microphone, Mac audio, Record
-- Timer and stop control while recording, plus a global shortcut
+- Stop control while recording, with no counter on screen, plus a global shortcut
+- Option to leave the menu bar and Dock out
 - Zooms generated from where the cursor settles, clicks and works
 - Redrawn, smoothed cursor
-- Editor: preview, trim, move/remove/add zooms, cursor style and size, frame and backdrop, save as MP4 or copy
+- Editor: clips you can split, trim, copy, reorder, speed up and mute, with undo; zooms; captions; showcase; cursor, frame and backdrop; save as MP4 or copy
+
+Clips are pieces of the original recording laid end to end. Zooms, captions and the cursor stay in the original recording's time, and `TimeMap` converts between that and the finished video, so moving a clip carries everything with it.
 - Library: search, rename, reopen, move to Trash
 - Recording written continuously, so a crash loses little
 
