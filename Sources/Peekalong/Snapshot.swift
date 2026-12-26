@@ -30,7 +30,6 @@ enum Snapshot {
                     case .clip: model.select(.clip(model.clips[0].id))
                     case .zoom: model.zooms.first.map { model.select(.zoom($0.id)) }
                     case .captions: model.captions.first.map { model.select(.caption($0.id)) }
-                    case .look: break
                     }
                     model.tab = tab
                     try await Task.sleep(for: .milliseconds(500))
@@ -99,7 +98,7 @@ enum Snapshot {
             try await Task.sleep(for: .milliseconds(400))
         }
         func check(_ name: String, _ ok: Bool) { print("\(ok ? "ok  " : "FAIL") \(name): \(model.clips.map { String(format: "%.2f-%.2f", $0.start, $0.end) }) at \(model.time) \(String(describing: model.selection))") }
-        let film = 106.0, zooms = 60.0, end = model.clips[0].end
+        let film = 159.0, zooms = 113.0, end = model.clips[0].end
         window.makeKey()
         print("key window: \(window.isKeyWindow)")
         EditorPanel.pretendKey = true
@@ -107,8 +106,8 @@ enum Snapshot {
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
         let content = editor.content, spot = CGPoint(x: x(5), y: film)
         print("window \(window.frame) visible \(window.isVisible) hit \(String(describing: content.hitTest(content.superview!.convert(spot, from: nil)).map { type(of: $0) }))")
-        try await click(CGPoint(x: 138, y: content.bounds.height - 603)); check("control: Play button", model.isPlaying); model.pause()
-        try await click(CGPoint(x: x(9), y: 144)); check("control: ruler", abs(model.time - 9) < 0.1)
+        try await click(CGPoint(x: 138, y: content.bounds.height - 590)); check("control: Play button", model.isPlaying); model.pause()
+        try await click(CGPoint(x: x(9), y: 197)); check("control: ruler", abs(model.time - 9) < 0.1)
         try await click(CGPoint(x: x(5), y: film)); check("click a clip", abs(model.time - 5) < 0.1 && model.selectedClip != nil)
         try await key("b", 11, .command); check("Command-B splits", model.clips.count == 2)
         let first = model.clips[0].id
@@ -138,6 +137,22 @@ enum Snapshot {
         model.select(nil)
         while model.canUndo { model.undo() }
         try await Task.sleep(for: .milliseconds(400))
+    }
+
+    /// Clicking the Dock icon should bring back an open window, and offer the popup only when there is none.
+    static func dock(_ app: AppDelegate, recording: URL, open: @escaping (URL) -> Void) {
+        func popups() -> Int { NSApp.windows.filter { $0 is FloatingPanel && $0.isVisible }.count }
+        Task {
+            func reopen() async { _ = app.applicationShouldHandleReopen(NSApp, hasVisibleWindows: true); try? await Task.sleep(for: .milliseconds(300)) }
+            open(recording)
+            try? await Task.sleep(for: .seconds(2))
+            await reopen()
+            print(popups() == 0 ? "ok   editor open: no popup" : "FAIL popup over editor")
+            for window in NSApp.windows where window is EditorPanel { window.close() }
+            await reopen()
+            print(popups() == 1 ? "ok   nothing open: popup" : "FAIL no popup")
+            exit(0)
+        }
     }
 
     /// `Peekalong --capture <seconds> <folder>` records the screen with and without the menu bar and Dock.

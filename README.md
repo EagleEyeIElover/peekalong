@@ -51,7 +51,7 @@ Open the **Library** from the popup or the editor.
 
 ### Edit
 
-Click anything in the timeline to select it, and its settings open on the right. Drag a clip's edge to trim it, or its middle to move it. To remove a part, split before and after it, then press Delete.
+Click anything in the timeline to select it, and its settings open on the right. The frame, backdrop and cursor are always below the clips. Drag a clip's edge to trim it, or its middle to move it. To remove a part, split before and after it, then press Delete.
 
 | Key | Does |
 | --- | --- |

@@ -17,7 +17,7 @@ final class EditorModel: ObservableObject {
     enum Export: Equatable { case none, running(Double), saved(URL), copied, failed(String) }
     enum Transcription: Equatable { case none, working(Double), failed(String) }
     enum Selection: Equatable { case clip(Clip.ID), zoom(ZoomSegment.ID), caption(Caption.ID) }
-    enum Tab: String, CaseIterable { case clip, zoom, captions, look }
+    enum Tab: String, CaseIterable { case clip, zoom, captions }
 
     @Published private(set) var recording: Recording
     @Published private(set) var selection: Selection?

@@ -75,7 +75,7 @@ final class EditorWindow: NSObject, NSWindowDelegate {
         self.onClose = onClose
         let model = EditorModel(recording)
         self.model = model
-        window = EditorPanel(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 780),
+        window = EditorPanel(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 820),
                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init()
         window.model = model
@@ -84,7 +84,7 @@ final class EditorWindow: NSObject, NSWindowDelegate {
         window.delegate = self
         let view = EditorView(model: model, trash: onTrash, library: onLibrary)
         window.contentView = NSHostingView(rootView: view.tint(.brand))
-        window.contentMinSize = NSSize(width: 960, height: 620)
+        window.contentMinSize = NSSize(width: 960, height: 660)
         window.center()
     }
 
@@ -133,11 +133,13 @@ struct EditorView: View {
             VStack(spacing: 10) {
                 toolbar
                 EditTimeline(model: model, playhead: model.playhead, magnification: magnification)
+                Divider()
+                LookBar(model: model)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
         }
-        .frame(minWidth: 960, minHeight: 620)
+        .frame(minWidth: 960, minHeight: 660)
         .background(Color(nsColor: .windowBackgroundColor))
         .confirmationDialog("Move this recording to the Trash?", isPresented: $confirmingTrash) {
             Button("Move to Trash", role: .destructive, action: trash)

@@ -36,6 +36,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         recorder.$state.sink { [weak self] in self?.show($0) }.store(in: &watching)
         hotKey = HotKey { [weak self] in self?.toggle() }
         #if DEBUG
+        if let i = CommandLine.arguments.firstIndex(of: "--dock") {
+            return Snapshot.dock(self, recording: URL(fileURLWithPath: CommandLine.arguments[i + 1])) { [weak self] in self?.edit($0) }
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--capture") {
             return Snapshot.capture(seconds: Double(CommandLine.arguments[i + 1])!, into: URL(fileURLWithPath: CommandLine.arguments[i + 2]))
         }
@@ -54,6 +57,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        // With a window open, the Dock icon just brings it back.
+        if library != nil || !editors.isEmpty { hidePopup(); return true }
         if !recorder.state.isBusy { showPopup() }
         return false
     }

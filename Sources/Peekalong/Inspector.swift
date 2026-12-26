@@ -16,7 +16,6 @@ struct Inspector: View {
                         switch model.tab {
                         case .clip: clip
                         case .zoom: zoom
-                        case .look: look
                         case .captions: EmptyView()
                         }
                     }
@@ -44,15 +43,6 @@ struct Inspector: View {
                 }.labelsHidden().fixedSize()
             }
             Row("Mute") { Toggle("Mute", isOn: Binding(get: { c.isMuted }, set: model.setMuted)).labelsHidden().toggleStyle(.switch) }
-            Divider()
-            HStack {
-                Button("Duplicate") { model.duplicate() }.help("Duplicate (⌘D)")
-                Button("Cut") { model.cutClip() }.disabled(!model.canDelete).help("Cut (⌘X)")
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                Button("Trim Start to Playhead") { model.trimToPlayhead(start: true) }.help("Drop everything before the playhead in this clip ( [ )")
-                Button("Trim End to Playhead") { model.trimToPlayhead(start: false) }.help("Drop everything after the playhead in this clip ( ] )")
-            }
         } else {
             Text("Click a clip in the timeline to change it.").foregroundStyle(.secondary)
         }
@@ -98,33 +88,41 @@ struct Inspector: View {
             Amount("Clear area", "\(Int((style.showcaseSize * 100).rounded()))%", bind(\.showcaseSize), Style.showcaseSizes)
         }
     }
+}
 
-    // MARK: Look
+/// How the whole video looks, always in reach beneath the timeline.
+struct LookBar: View {
+    @ObservedObject var model: EditorModel
+    private var style: Style { model.recording.project.style }
 
-    @ViewBuilder private var look: some View {
-        Row("Frame") {
-            Picker("Frame", selection: bind(\.frame)) { ForEach(FrameStyle.allCases, id: \.self) { Text($0.rawValue.capitalized) } }.labelsHidden().fixedSize()
-        }
-        if style.frame != .none {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Backdrop")
-                HStack(spacing: 6) {
-                    ForEach(Backdrop.allCases, id: \.self) { b in
-                        Choice(name: "\(b.rawValue.capitalized) backdrop", selected: b == style.backdrop) { model.set(\.backdrop, b) } label: { Swatch(backdrop: b) }
+    var body: some View {
+        HStack(spacing: 20) {
+            HStack(spacing: 6) {
+                Picker("Frame", selection: Binding(get: { style.frame }, set: { model.set(\.frame, $0) })) {
+                    ForEach(FrameStyle.allCases, id: \.self) { Text($0.rawValue.capitalized) }
+                }.fixedSize()
+                if style.frame != .none {
+                    HStack(spacing: 2) {
+                        ForEach(Backdrop.allCases, id: \.self) { b in
+                            Choice(name: "\(b.rawValue.capitalized) backdrop", selected: b == style.backdrop) { model.set(\.backdrop, b) } label: { Swatch(backdrop: b) }
+                        }
                     }
                 }
             }
-        }
-        Divider()
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Cursor")
-            HStack(spacing: 6) {
+            HStack(spacing: 2) {
+                Text("Cursor").padding(.trailing, 4)
                 ForEach(CursorStyle.allCases, id: \.self) { c in
                     Choice(name: "\(c.rawValue.capitalized) cursor", selected: c == style.cursor) { model.set(\.cursor, c) } label: { CursorIcon(style: c) }
                 }
             }
+            Slider(value: Binding(get: { style.cursorSize }, set: { model.set(\.cursorSize, $0) }), in: Style.cursorSizes) { Text("Size") }
+                .frame(maxWidth: 200)
+                .disabled(style.cursor == .hidden)
+                .help("Cursor size")
+                .accessibilityLabel("Cursor size")
+                .accessibilityValue(String(format: "%.1f times", style.cursorSize))
+            Spacer(minLength: 0)
         }
-        Amount("Cursor size", String(format: "%.1f×", style.cursorSize), bind(\.cursorSize), Style.cursorSizes).disabled(style.cursor == .hidden)
     }
 }
 
