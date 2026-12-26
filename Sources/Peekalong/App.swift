@@ -1,0 +1,223 @@
+import AppKit
+import Carbon.HIToolbox
+import Combine
+import PeekalongMedia
+import SwiftUI
+
+@main
+enum Main {
+    @MainActor static func main() {
+        let app = NSApplication.shared, delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        withExtendedLifetime(delegate) { app.run() }
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let recorder = Recorder()
+    private var item: NSStatusItem!
+    private var popup: FloatingPanel?
+    private var stopPill: FloatingPanel?
+    private var editors: [URL: EditorWindow] = [:]
+    private var watching: Set<AnyCancellable> = []
+    private var hotKey: HotKey?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.mainMenu = MainMenu.make()
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.target = self
+        item.button?.action = #selector(clicked)
+        item.button?.imagePosition = .imageLeading
+        item.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        recorder.onFinished = { [weak self] in self?.edit($0) }
+        recorder.openRecording = { [weak self] in self?.hidePopup(); self?.edit($0) }
+        recorder.$state.sink { [weak self] in self?.show($0) }.store(in: &watching)
+        hotKey = HotKey { [weak self] in self?.toggle() }
+        #if DEBUG
+        if let i = CommandLine.arguments.firstIndex(of: "--snapshot") {
+            Snapshot.take(recorder: recorder, fixture: URL(fileURLWithPath: CommandLine.arguments[i + 1]), into: URL(fileURLWithPath: CommandLine.arguments[i + 2]))
+            return
+        }
+        #endif
+        showPopup()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !recorder.state.isBusy { showPopup() }
+        return false
+    }
+
+    /// Never lose a recording to a quit.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard recorder.state.isBusy else { return .terminateNow }
+        Task {
+            while recorder.state.isBusy {
+                await recorder.stop()
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
+    @objc private func clicked() {
+        if recorder.state.isBusy { toggle() } else if popup?.isVisible == true { hidePopup() } else { showPopup() }
+    }
+
+    private func toggle() {
+        Task {
+            switch recorder.state {
+            case .idle: await recorder.start()
+            case .recording: await recorder.stop()
+            case .starting, .saving: break
+            }
+        }
+    }
+
+    private func show(_ state: Recorder.State) {
+        guard let button = item.button else { return }
+        switch state {
+        case .idle:
+            button.image = NSImage(systemSymbolName: "cursorarrow.rays", accessibilityDescription: "Peekalong")
+            button.title = ""
+            stopPill?.orderOut(nil)
+            if recorder.message != nil { showPopup() }
+        case .starting:
+            hidePopup()
+        case .recording(let since):
+            button.image = NSImage(systemSymbolName: "stop.fill", accessibilityDescription: "Stop recording")
+            button.title = " " + clock(-since.timeIntervalSinceNow)
+            if stopPill == nil { stopPill = FloatingPanel(StopPill(recorder: recorder) { [weak self] in self?.toggle() }, key: false) }
+            if stopPill?.isVisible == false { stopPill?.placeAtBottom() }
+        case .saving:
+            button.title = " Saving"
+            stopPill?.orderOut(nil)
+        }
+    }
+
+    private func showPopup() {
+        if popup == nil {
+            popup = FloatingPanel(PopupView(recorder: recorder) { [weak self] in self?.toggle() }, key: true)
+        }
+        recorder.refresh()
+        // With a crowded menu bar macOS hides the icon, so fall back to the screen corner.
+        let anchor = item.button?.window.flatMap { $0.occlusionState.contains(.visible) ? $0.frame : nil }
+        popup?.place(under: anchor)
+    }
+
+    private func hidePopup() { popup?.orderOut(nil) }
+
+    private func edit(_ url: URL) {
+        if let open = editors[url] { return open.present() }
+        Task {
+            do {
+                let editor = EditorWindow(recording: try await Recording.load(url)) { [weak self] in
+                    self?.editors[url] = nil
+                    if self?.editors.isEmpty == true { NSApp.setActivationPolicy(.accessory) }
+                    self?.recorder.refresh()
+                }
+                editors[url] = editor
+                editor.present()
+            } catch {
+                recorder.message = error.localizedDescription
+                showPopup()
+            }
+        }
+    }
+}
+
+func clock(_ seconds: Double) -> String {
+    let s = max(0, Int(seconds))
+    return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
+}
+
+/// Control-Option-R, anywhere. Carbon hot keys need no permission.
+@MainActor
+final class HotKey {
+    static let label = "⌃⌥R"
+    private var reference: EventHotKeyRef?
+    private let action: () -> Void
+
+    init(_ action: @escaping () -> Void) {
+        self.action = action
+        var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
+            let me = Unmanaged<HotKey>.fromOpaque(context!).takeUnretainedValue()
+            MainActor.assumeIsolated { me.action() }
+            return noErr
+        }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), nil)
+        RegisterEventHotKey(UInt32(kVK_ANSI_R), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x5045454B, id: 1),
+                            GetApplicationEventTarget(), 0, &reference)
+    }
+}
+
+enum MainMenu {
+    @MainActor static func make() -> NSMenu {
+        let main = NSMenu()
+        func add(_ title: String, _ items: [NSMenuItem]) {
+            let menu = NSMenu(title: title), holder = NSMenuItem()
+            items.forEach(menu.addItem)
+            holder.submenu = menu
+            main.addItem(holder)
+        }
+        add("Peekalong", [
+            NSMenuItem(title: "About Peekalong", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: ""),
+            .separator(),
+            NSMenuItem(title: "Quit Peekalong", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"),
+        ])
+        add("Window", [
+            NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"),
+            NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"),
+        ])
+        return main
+    }
+}
+
+/// A small borderless panel sized to its SwiftUI content.
+final class FloatingPanel: NSPanel, NSWindowDelegate {
+    private let takesKey: Bool
+    private let host: NSHostingView<AnyView>
+
+    init(_ content: some View, key: Bool) {
+        takesKey = key
+        host = NSHostingView(rootView: AnyView(content.tint(.brand)))
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        contentView = host
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        level = .statusBar
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        isReleasedWhenClosed = false
+        delegate = self
+    }
+
+    override var canBecomeKey: Bool { takesKey }
+    override func cancelOperation(_ sender: Any?) { orderOut(nil) }
+    func windowDidResignKey(_ notification: Notification) { if takesKey { orderOut(nil) } }
+
+    func place(under anchor: NSRect?) {
+        let size = host.fittingSize
+        guard let screen = NSScreen.screens.first(where: { anchor.map($0.frame.intersects) ?? false }) ?? NSScreen.main else { return }
+        let area = screen.visibleFrame
+        let x = min((anchor?.midX ?? area.maxX) - size.width / 2, area.maxX - size.width - 8)
+        setFrame(NSRect(x: max(area.minX + 8, x), y: area.maxY - size.height - 6, width: size.width, height: size.height), display: true)
+        makeKeyAndOrderFront(nil)
+        invalidateShadow()
+    }
+
+    func placeAtBottom() {
+        let size = host.fittingSize
+        guard let area = NSScreen.main?.visibleFrame else { return }
+        setFrame(NSRect(x: area.midX - size.width / 2, y: area.minY + 16, width: size.width, height: size.height), display: true)
+        isMovableByWindowBackground = true
+        orderFrontRegardless()
+        invalidateShadow()
+    }
+}
+
+extension Color {
+    static let brand = Color(red: 0.80, green: 0.33, blue: 0.20)
+}

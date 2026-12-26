@@ -1,0 +1,65 @@
+import Foundation
+
+/// The cursor as drawn: smoothed in motion, exact around clicks and drags.
+public struct CursorTrack: Sendable {
+    public static let dt = 1.0 / 120
+
+    public struct Sample: Sendable {
+        public var point: V2
+        /// 0 hidden, 1 visible.
+        public var opacity: Double
+        /// 0 released, 1 pressed.
+        public var press: Double
+    }
+
+    /// Positions, 0...1 when over the recording.
+    let points: [V2]
+    let presses: [Press]
+
+    public init(log: EventLog, duration: Double) {
+        let count = duration > 0 && duration.isFinite ? Int(duration / Self.dt) + 1 : 0
+        let raw = log.resampled(count: count, dt: Self.dt)
+        let presses = log.presses
+        self.presses = presses
+        guard !raw.isEmpty else { points = []; return }
+
+        let sx = smooth(raw.map(\.x), 3), sy = smooth(raw.map(\.y), 3)
+        var exact = Array(repeating: 0.0, count: raw.count)
+        let blend = 0.15
+        for p in presses {
+            let from = max(0, Int((p.down - blend) / Self.dt)), to = min(raw.count - 1, Int((p.up + blend) / Self.dt) + 1)
+            guard from <= to else { continue }
+            for i in from...to {
+                let t = Double(i) * Self.dt
+                // Whole grid cells touching the press are exact, so interpolation is too.
+                let u = clamp(1 - (max(p.down - t, t - p.up, 0) - Self.dt) / blend, 0, 1)
+                exact[i] = max(exact[i], u * u * u * (u * (6 * u - 15) + 10))
+            }
+        }
+        points = raw.indices.map { i in
+            let s = V2(sx[i], sy[i])
+            return s + (raw[i] - s) * exact[i]
+        }
+    }
+
+    /// Positions limited to the recording, for the camera.
+    var clamped: [V2] { points.map { V2(clamp($0.x, 0, 1), clamp($0.y, 0, 1)) } }
+
+    public func sample(at t: Double) -> Sample? {
+        guard let last = points.indices.last, t.isFinite else { return nil }
+        let u = clamp(t / Self.dt, 0, Double(last)), i = Int(u), j = min(i + 1, last)
+        let p = points[i] + (points[j] - points[i]) * (u - Double(i))
+        // Fade over a short distance outside the edge instead of popping.
+        let outside = max(-p.x, p.x - 1, -p.y, p.y - 1, 0)
+        return Sample(point: p, opacity: clamp(1 - outside / 0.01, 0, 1), press: pressAmount(at: t))
+    }
+
+    private func pressAmount(at t: Double) -> Double {
+        var lo = 0, hi = presses.count
+        while lo < hi { let m = (lo + hi) / 2; if presses[m].down <= t + 0.08 { lo = m + 1 } else { hi = m } }
+        guard lo > 0 else { return 0 }
+        let p = presses[lo - 1]
+        let u = clamp(1 - max((p.down - t) / 0.08, (t - max(p.up, p.down + 0.06)) / 0.18, 0), 0, 1)
+        return u * u * (3 - 2 * u)
+    }
+}

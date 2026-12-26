@@ -1,5 +1,55 @@
 # Peekalong
 
-A small, open-source Mac screen recorder whose view gently follows your cursor.
+A small Mac screen recorder whose view gently follows your cursor.
 
-In development. See the [plan](docs/PLAN.md).
+Press Record, do the thing, press Stop. Peekalong eases in where you click or work, follows along, and eases back out. Then save an MP4, or adjust it first.
+
+![A synthetic demo: the view eases in as the cursor clicks two targets](docs/demo.gif)
+
+> **Early version.** The zoom, editor and export are covered by tests. Live recording is new, so try a short one before relying on it.
+
+## What it does
+
+- Records a display or a single window, with optional microphone and Mac audio
+- Zooms gently towards clicks and wherever the cursor is working, in three strengths
+- Smooths and redraws the cursor, so it stays sharp when zoomed
+- Lets you trim, move, resize, add or remove zooms, and set a frame and backdrop
+- Saves an MP4, or copies it ready to paste
+- Keeps the original, so every edit can be changed later
+
+There are no accounts, uploads or analytics. Peekalong makes no network connections.
+
+## Install
+
+You need macOS 14 or later and Xcode 16 or later. There is no ready-made download yet.
+
+```sh
+git clone https://github.com/EagleEyeIElover/peekalong.git
+cd peekalong
+scripts/bundle.sh
+open dist/Peekalong.app
+```
+
+macOS asks for screen recording permission the first time. Turn Peekalong on, then choose **Reopen**.
+
+If you have no Apple Development certificate, the app is signed ad hoc and macOS asks again after each build.
+
+## Use
+
+Click the pointer icon in the menu bar, choose your settings and press **Record**. **⌃⌥R** starts and stops from anywhere.
+
+Recordings are kept in `~/Movies/Peekalong`. Each is a folder with the raw movie, a text log of cursor activity and your edits. The log notes *when* keys were pressed, so a zoom can stay open while you type. It never notes which keys.
+
+## Develop
+
+```sh
+swift test --parallel
+swift run peekalong-cli fixture /tmp/demo.peekalong
+swift run peekalong-cli render /tmp/demo.peekalong /tmp/demo.mp4
+```
+
+The CLI makes and renders a synthetic recording, so most work needs no screen permission. The [plan](docs/PLAN.md) explains the design and the camera rules.
+
+## Licence
+
+[MIT](LICENSE). Peekalong is an independent project, not affiliated with any other screen recorder.
