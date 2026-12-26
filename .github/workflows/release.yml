@@ -1,0 +1,29 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift test --parallel
+      - name: Build for Apple silicon and Intel
+        env:
+          ARCHS: --arch arm64 --arch x86_64
+          # Ad hoc: a personal certificate would publish its owner's details in every copy.
+          SIGN_IDENTITY: "-"
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}" scripts/bundle.sh
+          lipo -archs dist/Peekalong.app/Contents/MacOS/Peekalong
+          codesign --verify --strict dist/Peekalong.app
+          scripts/dmg.sh
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/Peekalong.dmg --title "Peekalong ${GITHUB_REF_NAME#v}" --generate-notes \
+            --notes "Download **Peekalong.dmg** below. The [README](https://github.com/$GITHUB_REPOSITORY#install) explains the first launch."

@@ -1,81 +1,114 @@
 import Foundation
 
 public enum AutoZoom {
-    private typealias Span = (a: Double, b: Double)
+    /// A reason to zoom in.
+    private struct Moment {
+        var start, end: Double
+        /// When it matters most to be zoomed in.
+        var focus: Double
+        var point: V2
+        /// Clicks are deliberate, so they always earn a zoom. Pauses only do when there is room for one.
+        var isClick: Bool
+    }
 
-    /// Plans zooms around attention: places where the cursor settles after moving, clicks, or keeps working.
+    /// Plans short zooms: in as the cursor arrives somewhere or clicks, out again once it has stopped.
     ///
-    /// The view goes in as the cursor arrives, stays in while it hops between nearby moments of attention
-    /// (the camera pans instead), and comes out once nothing has happened for a while.
+    /// Travelling never zooms by itself. Typing after a click keeps the view in, because the cursor is
+    /// parked while the interesting part happens.
     public static func plan(cursor: CursorTrack, keys: [Double] = [], duration: Double,
                             strength: ZoomStrength) -> [ZoomSegment] {
         guard strength != .off else { return [] }
-        let cfg = strength.config, dt = CursorTrack.dt, c = cursor.clamped, presses = cursor.presses
+        let cfg = strength.config, dt = CursorTrack.dt, c = cursor.actual
         guard c.count > 1, duration >= cfg.minimumDuration else { return [] }
 
         func steps(_ s: Double) -> Int { Int((s / dt).rounded()) }
-        func runs(atLeast length: Double, _ on: (Int) -> Bool) -> [Span] {
-            var out: [Span] = [], start: Int?
+        func runs(atLeast length: Double, _ on: (Int) -> Bool) -> [Range<Int>] {
+            var out: [Range<Int>] = [], start: Int?
             for i in 0...c.count {
                 if i < c.count, on(i) { start = start ?? i }
                 else if let s = start {
-                    if Double(i - s) * dt >= length { out.append((Double(s) * dt, Double(i) * dt)) }
+                    if Double(i - s) * dt >= length { out.append(s..<i) }
                     start = nil
                 }
             }
             return out
         }
-
         var travelled = [0.0]
         for i in 1..<c.count {
             let d = c[i] - c[i - 1]
             travelled.append(travelled[i - 1] + (d * d).sum().squareRoot())
         }
-
-        // Settled: staying within a small area, as opposed to travelling somewhere.
-        let near = 0.25, nearSteps = steps(near), area = extent(c, nearSteps)
-        // Time since the cursor last did something. Before the first movement there is nothing to look at.
-        var idle = Array(repeating: Double.infinity, count: c.count), since = Double.infinity
-        for i in c.indices {
-            let moved = travelled[min(i + nearSteps, c.count - 1)] - travelled[max(i - nearSteps, 0)]
-            since = moved > 0.01 ? 0 : since + dt
-            idle[i] = since
+        let w = steps(0.15)
+        let speed = c.indices.map { i -> Double in
+            let a = max(i - w, 0), b = min(i + w, c.count - 1)
+            return (travelled[b] - travelled[a]) / (Double(max(b - a, 1)) * dt)
         }
-        var spans: [Span] = runs(atLeast: 0.25) { area[$0] <= 0.12 && idle[$0] <= cfg.hold }
-            .map { ($0.a - near - cfg.transition / 2, $0.b + cfg.transition) }
 
+        var moments: [Moment] = []
+        // Coming to a stop after actually going somewhere.
+        var left = 0
+        for stop in runs(atLeast: 0.35, { speed[$0] < 0.06 }) {
+            defer { left = stop.upperBound - 1 }
+            guard stop.lowerBound > 0, travelled[stop.lowerBound] - travelled[left] > 0.08 else { continue }
+            let t = Double(stop.lowerBound) * dt
+            moments.append(Moment(start: t - cfg.transition * 0.6, end: t + cfg.hold + cfg.transition, focus: t, point: c[stop.lowerBound], isClick: false))
+        }
+        // Moving about within one small area, such as pointing something out.
+        let area = extent(c, steps(0.75))
+        for work in runs(atLeast: 1.2, { speed[$0] >= 0.06 && area[$0] <= 0.16 }) {
+            let a = Double(work.lowerBound) * dt, b = Double(work.upperBound) * dt
+            moments.append(Moment(start: a - cfg.transition * 0.6, end: b + cfg.hold + cfg.transition, focus: b,
+                                  point: c[(work.lowerBound + work.upperBound) / 2], isClick: false))
+        }
         // A click in the last moments is usually someone going to stop the recording.
-        spans += presses.filter { $0.down < duration - 0.5 }
-            .map { ($0.down - cfg.lead, $0.up + cfg.hold + cfg.transition) }
-        spans.sort { $0.a < $1.a }
-
-        // Typing keeps a zoom open but never starts one: the text may be far from the cursor.
         let keys = keys.sorted()
-        spans = spans.map { s in
-            var s = s
-            for k in keys where k >= s.a && k <= s.b { s.b = max(s.b, k + cfg.hold + cfg.transition) }
-            return s
+        for p in cursor.presses where p.down < duration - 0.5 {
+            var end = p.up + cfg.hold + cfg.transition, focus = p.up
+            for k in keys where k >= p.down && k <= end { end = max(end, k + cfg.hold + cfg.transition); focus = k }
+            moments.append(Moment(start: p.down - cfg.lead, end: end, focus: focus, point: p.point, isClick: true))
         }
+        moments.sort { $0.start < $1.start }
 
-        // Going out and straight back in is the most tiring thing a camera can do, so bridge short gaps.
-        var merged: [Span] = []
-        for s in spans {
-            if let last = merged.last, s.a - last.b <= 1.5 { merged[merged.count - 1].b = max(last.b, s.b) }
-            else { merged.append(s) }
+        var zooms: [Moment] = []
+        for var m in moments {
+            m.start = max(m.start, 0.5) // open on the whole screen, so viewers know where they are
+            m.end = min(m.end, duration, m.isClick ? .infinity : m.start + cfg.longest)
+            guard var last = zooms.last else { zooms.append(m); continue }
+            let gap = m.start - last.end, d = m.point - last.point
+            let isNear = (d * d).sum().squareRoot() < 0.22
+            if gap >= cfg.rest {
+                zooms.append(m)
+            } else if m.isClick, last.isClick, !isNear, m.focus - last.focus >= 2 * cfg.transition + 1.4 {
+                // Far apart but with time to spare: go wide for the trip instead of sweeping across zoomed in.
+                let middle = (last.focus + m.focus) / 2
+                last.end = middle - 0.05
+                zooms[zooms.count - 1] = last
+                m.start = middle + 0.05
+                zooms.append(m)
+            } else if m.isClick || (isNear && gap < 0.4 && max(last.end, m.end) - last.start < cfg.longest) {
+                // Too soon to go out and back in, so stay and pan.
+                last.end = max(last.end, m.end)
+                last.point = m.point
+                last.focus = max(last.focus, m.focus)
+                last.isClick = last.isClick || m.isClick
+                zooms[zooms.count - 1] = last
+            } // otherwise it's a pause on the way to somewhere; let it pass
         }
-
-        // Stay out while the cursor keeps rushing across the whole screen without stopping for about a second,
-        // but never cut a drag in half.
+        // Rushing back and forth across the whole screen would sweep the view about, so stay out of it.
+        // Never cut a drag in half.
         let wide = extent(c, steps(0.6))
-        for var b in runs(atLeast: 4, { wide[$0] > 0.75 }) {
-            for p in presses where p.up > b.a && p.down < b.b { b = (min(b.a, p.down), max(b.b, p.up)) }
-            merged = merged.flatMap { s -> [Span] in
-                b.b <= s.a || b.a >= s.b ? [s] : [(s.a, min(s.b, b.a)), (max(s.a, b.b), s.b)]
+        for rush in runs(atLeast: 4, { wide[$0] > 0.75 }) {
+            var a = Double(rush.lowerBound) * dt, b = Double(rush.upperBound) * dt
+            for p in cursor.presses where p.up > a && p.down < b { a = min(a, p.down); b = max(b, p.up) }
+            zooms = zooms.flatMap { z -> [Moment] in
+                if b <= z.start || a >= z.end { return [z] }
+                var before = z, after = z
+                before.end = min(z.end, a)
+                after.start = max(z.start, b)
+                return [before, after]
             }
         }
-        // Open on the whole screen for a moment, so viewers know where they are.
-        return merged.map { (max($0.a, 0.5), min($0.b, duration)) }
-            .filter { $0.1 - $0.0 >= cfg.minimumDuration - 1e-9 }
-            .map { ZoomSegment(start: $0.0, end: $0.1, scale: cfg.scale) }
+        return zooms.filter { $0.end - $0.start >= cfg.minimumDuration - 1e-9 }
+            .map { ZoomSegment(start: $0.start, end: $0.end, scale: cfg.scale) }
     }
 }

@@ -29,13 +29,15 @@ This is an independent, clean-room project. It is based on publicly documented b
 ### Camera rules
 
 - Position is stored as an anchor from 0 to 1 per axis, not as a centre. Every anchor is in bounds at every scale, so the view can never leave the screen and never needs a clamp that would cause a jolt.
-- Zooms follow attention: the cursor settling after a move, clicks, and working in one area. Typing keeps a zoom open. Three quiet seconds end it.
-- Short gaps between zooms are bridged, because going out and straight back in is tiring. The camera pans instead.
-- The camera holds still while the cursor is near the middle. Once it strays, the camera centres on where it is about to settle, moving alongside the cursor.
-- If a jump is too long for the view to hold the cursor, the zoom eases out just enough. A loss of up to a tenth of a second is allowed, since pumping the zoom looks worse.
+- Zooms are short: in as the cursor arrives or clicks, out about a second after it stops. Travelling never zooms by itself.
+- Clicks always earn a zoom. Pauses only do when the view has been wide for a moment, so zooms don't run together.
+- Clicks close in time keep the view in and pan. Distant clicks with time between them go wide for the trip. Typing after a click keeps the view in.
 - Rushing back and forth across the whole screen keeps the camera out.
+- The camera holds still while the cursor is near the middle, then centres on where it is about to settle.
+- If a jump is too long for the view to hold the cursor, the zoom eases out just enough.
+- The drawn cursor is averaged over a wide window with no lag, and returns to its true path around clicks and drags.
 
-The first version waited mostly for clicks and cut the zoom whenever the cursor moved quickly. On the first real recording it reached only 1.25× of a planned 1.5×, which is why it was replaced.
+The first version waited mostly for clicks and cut the zoom whenever the cursor moved quickly. On the first real recording it reached only 1.25× of a planned 1.5×, which is why it was replaced. The second stayed in for as long as the cursor kept busy, which became one endless zoom.
 
 ## Layout
 

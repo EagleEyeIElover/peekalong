@@ -43,6 +43,7 @@ func fail(_ message: String) -> Never { FileHandle.standardError.write(Data((mes
         let log = EventLog(text: try String(contentsOfFile: args[1], encoding: .utf8)), cursor = CursorTrack(log: log, duration: duration)
         let zooms = AutoZoom.plan(cursor: cursor, keys: log.keys, duration: duration, strength: .medium)
         let camera = CameraTrack(cursor: cursor, zooms: zooms, strength: .medium)
+        var rough = 0.0, sharpest = 0.0, held = 0, longest = 0
         var zoomed = 0, lost = 0, off = 0.0, peak = 1.0, pan = 0.0, last = camera.viewport(at: 0), n = 0
         for i in 0..<Int(duration * 120) {
             let t = Double(i) / 120, v = camera.viewport(at: t)
@@ -52,12 +53,19 @@ func fail(_ message: String) -> Never { FileHandle.standardError.write(Data((mes
             let best = V2(min(max(c.x, v.size / 2), 1 - v.size / 2), min(max(c.y, v.size / 2), 1 - v.size / 2))
             if v.scale > 1.2 { zoomed += 1; let d = (v.center - best) / v.size; off += max(abs(d.x), abs(d.y)) }
             if q.x < 0 || q.y < 0 || q.x > 1 || q.y > 1 { lost += 1 }
+            // How hard the drawn cursor changes speed or direction, in screens per second squared.
+            if let a = cursor.sample(at: t - 1 / 30.0)?.point, let b = cursor.sample(at: t + 1 / 30.0)?.point, t > 0.1, t < duration - 0.1 {
+                let d = (a + b - 2 * c) * 900, force = (d * d).sum().squareRoot()
+                rough += force; sharpest = max(sharpest, force)
+            }
+            held = v.scale > 1.2 ? held + 1 : 0
+            longest = max(longest, held)
             let m = v.center - last.center; pan = max(pan, abs(m.x) * 120, abs(m.y) * 120)
             peak = max(peak, v.scale); last = v; n += 1
         }
         let clicks = log.presses.map { String(format: "%.2f", camera.viewport(at: $0.down).scale) }.joined(separator: " ")
-        print(String(format: "zooms %d  zoomed %3d%%  peak %.2fx  off-centre %2d%%  lost %.2fs  max pan %.2f/s  at clicks: ", zooms.count, zoomed * 100 / max(n, 1), peak,
-                     zoomed > 0 ? Int(off / Double(zoomed) * 100) : 0, Double(lost) / 120, pan) + clicks)
+        print(String(format: "zooms %d  zoomed %3d%%  peak %.2fx  off-centre %2d%%  lost %.2fs  max pan %.2f/s  longest %.1fs  cursor %.1f avg %.0f max  at clicks: ", zooms.count, zoomed * 100 / max(n, 1), peak,
+                     zoomed > 0 ? Int(off / Double(zoomed) * 100) : 0, Double(lost) / 120, pan, Double(longest) / 120, rough / Double(max(n, 1)), sharpest) + clicks)
     case ("frame", 4):
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: args[1])))
         generator.requestedTimeToleranceBefore = .zero

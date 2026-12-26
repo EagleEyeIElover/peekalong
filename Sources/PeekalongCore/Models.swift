@@ -8,8 +8,8 @@ public enum ZoomStrength: String, Codable, CaseIterable, Sendable {
     public var config: ZoomConfig {
         switch self {
         case .off, .medium: ZoomConfig()
-        case .gentle: ZoomConfig(scale: 1.4, transition: 1.3)
-        case .close: ZoomConfig(scale: 2.4, transition: 1.2)
+        case .gentle: ZoomConfig(scale: 1.4, transition: 1.4)
+        case .close: ZoomConfig(scale: 2.3, transition: 1.4)
         }
     }
 }
@@ -18,9 +18,9 @@ public enum ZoomStrength: String, Codable, CaseIterable, Sendable {
 public struct ZoomConfig: Sendable {
     public var scale = 1.8
     /// Time to go fully in or out.
-    public var transition = 1.1
+    public var transition = 1.2
     /// Half-width of the pan smoothing window.
-    public var panWindow = 0.45
+    public var panWindow = 0.75
     /// How long after the cursor sets off the middle of the pan happens.
     public var panDelay = 0.15
     /// Cursor positions this close to a screen edge are treated as this far in.
@@ -29,10 +29,14 @@ public struct ZoomConfig: Sendable {
     public var blink = 0.05
     /// How far the cursor may stray from the middle before the view follows, as a fraction of the view.
     public var slack = 0.16
-    /// How long to stay in once the cursor stops doing anything.
-    public var hold = 3.0
+    /// How long to stay in after the cursor stops, a click or a key press.
+    public var hold = 1.2
+    /// The least time to stay out between zooms, unless there is a click.
+    public var rest = 1.2
+    /// The longest zoom without a click.
+    public var longest = 7.0
 
-    public init(scale: Double = 1.8, transition: Double = 1.1) {
+    public init(scale: Double = 1.8, transition: Double = 1.2) {
         self.scale = scale
         self.transition = transition
     }
@@ -117,11 +121,13 @@ public struct Style: Codable, Equatable, Sendable {
 
 /// Everything the user can change. The raw movie and event log are never modified.
 public struct Project: Codable, Equatable, Sendable {
-    /// Version 1 planned zooms differently, so its zooms are planned again on opening.
-    public static let currentVersion = 2
+    /// Raised when zoom planning changes. Older projects are planned again on opening, unless edited by hand.
+    public static let currentVersion = 3
     public var version = Project.currentVersion
     public var created: Date
     public var title: String?
+    /// Set once someone adds, moves or removes a zoom.
+    public var hasEditedZooms: Bool?
     public var strength: ZoomStrength
     public var style = Style()
     /// `nil` until the recording is first opened; then planned from the event log.

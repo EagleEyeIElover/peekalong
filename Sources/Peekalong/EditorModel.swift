@@ -141,7 +141,7 @@ final class EditorModel: ObservableObject {
     func resetZooms() {
         let planned = recording.replan(recording.project.strength)
         selection = nil
-        change { $0.zooms = planned }
+        change { $0.zooms = planned; $0.hasEditedZooms = nil }
     }
 
     func setTrim(start: Double? = nil, end: Double? = nil) {
@@ -182,6 +182,7 @@ final class EditorModel: ObservableObject {
         change { p in
             guard let i = p.zooms?.firstIndex(where: { $0.id == id }) else { return }
             edit(&p.zooms![i])
+            p.hasEditedZooms = true
         }
     }
 
@@ -198,13 +199,13 @@ final class EditorModel: ObservableObject {
         let length = min(max(minimum, 4), gap.upperBound - gap.lowerBound)
         let start = max(gap.lowerBound, min(time - minimum / 4, gap.upperBound - length))
         let zoom = ZoomSegment(start: start, end: start + length, scale: recording.project.strength.config.scale)
-        change { $0.zooms = ((($0.zooms ?? []) + [zoom]).sorted { $0.start < $1.start }) }
+        change { $0.zooms = ((($0.zooms ?? []) + [zoom]).sorted { $0.start < $1.start }); $0.hasEditedZooms = true }
         selection = zoom.id
     }
 
     func removeSelected() {
         guard let selection else { return }
-        change { $0.zooms?.removeAll { $0.id == selection } }
+        change { $0.zooms?.removeAll { $0.id == selection }; $0.hasEditedZooms = true }
         self.selection = nil
     }
 

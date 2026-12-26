@@ -35,7 +35,7 @@ public struct Recording: Sendable {
         let cursor = CursorTrack(log: log, duration: duration)
         var project = (try? JSONDecoder().decode(Project.self, from: Data(contentsOf: project(in: url))))
             ?? Project(strength: .medium)
-        if project.zooms == nil || project.version < Project.currentVersion {
+        if project.zooms == nil || (project.version < Project.currentVersion && project.hasEditedZooms != true) {
             project.version = Project.currentVersion
             project.zooms = AutoZoom.plan(cursor: cursor, keys: log.keys, duration: duration, strength: project.strength)
         }

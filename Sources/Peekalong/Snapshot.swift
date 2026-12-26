@@ -15,7 +15,7 @@ enum Snapshot {
                 let suffix = dark ? "-dark" : ""
                 let popup = FloatingPanel(PopupView(recorder: recorder) {}, key: true)
                 popup.place(under: nil)
-                let editor = EditorWindow(recording: try await Recording.load(fixture), onTrash: {}) {}
+                let editor = EditorWindow(recording: try await Recording.load(fixture), onTrash: {}, onLibrary: {}) {}
                 editor.present()
                 let library = LibraryWindow(model: LibraryModel(folder: fixture.deletingLastPathComponent())) {}
                 library.present()

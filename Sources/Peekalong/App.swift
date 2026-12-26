@@ -92,7 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.imagePosition = .imageOnly
             item.length = NSStatusItem.squareLength
             stopPill?.orderOut(nil)
-            if recorder.message != nil { showPopup() }
+            if recorder.message != nil { windowClosed(); showPopup() }
         case .starting:
             hidePopup()
         case .recording(let since):
@@ -104,6 +104,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if stopPill?.isVisible == false { stopPill?.placeAtBottom() }
         case .saving:
             button.title = " Saving"
+            // Claim the front now, while the person's click or shortcut still counts as a request to open something.
+            NSApp.setActivationPolicy(.regular)
+            NSApp.activate(ignoringOtherApps: true)
             stopPill?.orderOut(nil)
         }
     }
@@ -157,13 +160,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             do {
                 let recording = try await Recording.load(url)
                 if let open = editors[url] { return open.present() } // opened twice while loading
-                let editor = EditorWindow(recording: recording, onTrash: { [weak self] in self?.trash(url) }) { [weak self] in
+                let editor = EditorWindow(recording: recording, onTrash: { [weak self] in self?.trash(url) }, onLibrary: { [weak self] in self?.showLibrary() }) { [weak self] in
                     self?.editors[url] = nil
                     self?.windowClosed()
                 }
                 editors[url] = editor
                 editor.present()
             } catch {
+                windowClosed()
                 recorder.message = error.localizedDescription
                 showPopup()
             }
@@ -216,6 +220,17 @@ enum MainMenu {
             NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"),
         ])
         return main
+    }
+}
+
+extension NSWindow {
+    /// Plain activation is only a request, which macOS can ignore for a menu bar app. The window must appear regardless.
+    func bringToFront() {
+        NSApp.setActivationPolicy(.regular) // a Dock icon and menus while a window is open
+        NSApp.activate(ignoringOtherApps: true)
+        if isMiniaturized { deminiaturize(nil) }
+        makeKeyAndOrderFront(nil)
+        orderFrontRegardless()
     }
 }
 

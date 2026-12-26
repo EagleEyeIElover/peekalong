@@ -66,11 +66,11 @@ final class MediaTests: XCTestCase {
         var r = try await fixture()
         r.project.style.frame = .none
         let raw = AVURLAsset(url: r.movie), track = try await raw.loadTracks(withMediaType: .video)[0].trackID
-        let view = r.scene.camera.viewport(at: 5)
+        let view = r.scene.camera.viewport(at: 4.2)
         XCTAssertGreaterThan(view.scale, 1.3)
         // Just left of the target's centre, clear of the pointer.
         let q = (Fixture.targets[0] - V2(0.02, 0) - view.origin) / view.size
-        let c = pixel(try await frame(raw, 5, r.composition(track: track, shortSide: 1080)), q.x, q.y)
+        let c = pixel(try await frame(raw, 4.2, r.composition(track: track, shortSide: 1080)), q.x, q.y)
         XCTAssertGreaterThan(c[0], 180); XCTAssertLessThan(c[2], 110)
     }
 
@@ -89,6 +89,11 @@ final class MediaTests: XCTestCase {
         var old = r.project
         old.version = 1
         old.zooms = []
+        old.hasEditedZooms = true
+        try Recording.write(old, to: r.url)
+        let edited = try await Recording.load(r.url)
+        XCTAssertEqual(edited.project.zooms, [], "zooms edited by hand must survive an update")
+        old.hasEditedZooms = nil
         try Recording.write(old, to: r.url)
         let reopened = try await Recording.load(r.url)
         XCTAssertFalse(reopened.project.zooms!.isEmpty)

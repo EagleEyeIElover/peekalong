@@ -9,7 +9,7 @@ final class EditorWindow: NSObject, NSWindowDelegate {
     private let model: EditorModel
     private let onClose: () -> Void
 
-    init(recording: Recording, onTrash: @escaping () -> Void, onClose: @escaping () -> Void) {
+    init(recording: Recording, onTrash: @escaping () -> Void, onLibrary: @escaping () -> Void, onClose: @escaping () -> Void) {
         self.onClose = onClose
         let model = EditorModel(recording)
         self.model = model
@@ -19,7 +19,7 @@ final class EditorWindow: NSObject, NSWindowDelegate {
         window.title = recording.title
         window.isReleasedWhenClosed = false
         window.delegate = self
-        let view = EditorView(model: model, trash: onTrash)
+        let view = EditorView(model: model, trash: onTrash, library: onLibrary)
         window.contentView = NSHostingView(rootView: view.tint(.brand))
         window.contentMinSize = NSSize(width: 760, height: 560)
         window.center()
@@ -35,11 +35,7 @@ final class EditorWindow: NSObject, NSWindowDelegate {
     }
     #endif
 
-    func present() {
-        NSApp.setActivationPolicy(.regular) // gives the editor a Dock icon and menus while open
-        NSApp.activate()
-        window.makeKeyAndOrderFront(nil)
-    }
+    func present() { window.bringToFront() }
 
     func close() { window.close() }
     func rename(_ title: String) {
@@ -53,6 +49,7 @@ final class EditorWindow: NSObject, NSWindowDelegate {
 struct EditorView: View {
     @ObservedObject var model: EditorModel
     var trash: () -> Void
+    var library: () -> Void
     @State private var confirmingTrash = false
 
     private var project: Project { model.recording.project }
@@ -84,6 +81,8 @@ struct EditorView: View {
 
     private var transport: some View {
         HStack(spacing: 12) {
+            Button(action: library) { Label("Library", systemImage: "square.grid.2x2") }
+                .help("See all your recordings")
             Button { model.togglePlay() } label: { Image(systemName: model.isPlaying ? "pause.fill" : "play.fill").frame(width: 18) }
                 .keyboardShortcut(.space, modifiers: [])
                 .accessibilityLabel(model.isPlaying ? "Pause" : "Play")

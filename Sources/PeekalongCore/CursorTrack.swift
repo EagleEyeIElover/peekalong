@@ -3,6 +3,12 @@ import Foundation
 /// The cursor as drawn: smoothed in motion, exact around clicks and drags.
 public struct CursorTrack: Sendable {
     public static let dt = 1.0 / 120
+    /// Half-width of the smoothing window, in seconds.
+    static let window = 0.7
+    /// Movements smaller than this fraction of the screen are ignored.
+    static let tremor = 0.003
+    /// Time taken to ease into and out of a click's exact position.
+    static let blend = 0.45
 
     public struct Sample: Sendable {
         public var point: V2
@@ -14,6 +20,8 @@ public struct CursorTrack: Sendable {
 
     /// Positions, 0...1 when over the recording.
     let points: [V2]
+    /// Closer to the real movement, for telling when the cursor truly stopped. Never drawn.
+    let actual: [V2]
     let presses: [Press]
 
     public init(log: EventLog, duration: Double) {
@@ -21,18 +29,30 @@ public struct CursorTrack: Sendable {
         let raw = log.resampled(count: count, dt: Self.dt)
         let presses = log.presses
         self.presses = presses
-        guard !raw.isEmpty else { points = []; return }
+        guard !raw.isEmpty else { points = []; actual = []; return }
 
-        let sx = smooth(raw.map(\.x), 3), sy = smooth(raw.map(\.y), 3)
+        // People move in corrections, loops and tremors that nobody means to show. Drop movements too small to
+        // see, then average over a wide window, equally ahead and behind so the cursor never trails.
+        var held = raw[0]
+        let steady = raw.map { p -> V2 in
+            let d = p - held, distance = (d * d).sum().squareRoot()
+            if distance > Self.tremor { held = p - d * (Self.tremor / distance) }
+            return held
+        }
+        let radius = Int((Self.window / 4 / Self.dt).rounded())
+        let sx = smooth(steady.map(\.x), radius), sy = smooth(steady.map(\.y), radius)
+
+        actual = zip(smooth(raw.map(\.x), 3), smooth(raw.map(\.y), 3)).map { V2(clamp($0, 0, 1), clamp($1, 0, 1)) }
+
+        // Clicks and drags must land where they really did, so ease back to the true path around them.
         var exact = Array(repeating: 0.0, count: raw.count)
-        let blend = 0.15
         for p in presses {
-            let from = max(0, Int((p.down - blend) / Self.dt)), to = min(raw.count - 1, Int((p.up + blend) / Self.dt) + 1)
+            let from = max(0, Int((p.down - Self.blend) / Self.dt)), to = min(raw.count - 1, Int((p.up + Self.blend) / Self.dt) + 1)
             guard from <= to else { continue }
             for i in from...to {
                 let t = Double(i) * Self.dt
                 // Whole grid cells touching the press are exact, so interpolation is too.
-                let u = clamp(1 - (max(p.down - t, t - p.up, 0) - Self.dt) / blend, 0, 1)
+                let u = clamp(1 - (max(p.down - t, t - p.up, 0) - Self.dt) / Self.blend, 0, 1)
                 exact[i] = max(exact[i], u * u * u * (u * (6 * u - 15) + 10))
             }
         }

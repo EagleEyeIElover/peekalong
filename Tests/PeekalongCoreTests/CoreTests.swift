@@ -14,7 +14,7 @@ private func track(_ duration: Double, presses: [(Double, Double)] = [], _ path:
 }
 
 /// Random mixture of rests, drifts, flicks and teleports.
-private func fuzz(_ seed: UInt64, duration: Double = 25) -> CursorTrack {
+private func fuzz(_ seed: UInt64, duration: Double = 25, clicks: Bool = true) -> CursorTrack {
     var r = LCG(s: seed)
     var knots: [(Double, V2)] = [(0, V2(0.5, 0.5))]
     while knots.last!.0 < duration {
@@ -24,7 +24,7 @@ private func fuzz(_ seed: UInt64, duration: Double = 25) -> CursorTrack {
     }
     var i = 0
     let presses = (0..<8).map { _ in Double.random(in: 0...duration - 1, using: &r) }.sorted().map { ($0, $0 + 0.1) }
-    return track(duration, presses: presses) { t in
+    return track(duration, presses: clicks ? presses : []) { t in
         if t < knots[i].0 { i = 0 }
         while knots[i + 1].0 < t { i += 1 }
         let a = knots[i], b = knots[i + 1]
@@ -116,24 +116,35 @@ final class PlanTests: XCTestCase {
             return V2(0.2, 0.3) + V2(0.6, 0.4) * (u * u * (3 - 2 * u))
         }
         let camera = CameraTrack(cursor: c, zooms: AutoZoom.plan(cursor: c, duration: 14, strength: .medium), strength: .medium)
-        XCTAssertGreaterThan(camera.viewport(at: 5.8).scale, 1.5)
-        for t in [6.5, 7.5, 8.5] {
+        XCTAssertGreaterThan(camera.viewport(at: 5.8).scale, 1.3)
+        for t in [6.7, 7.0] {
             let v = camera.viewport(at: t)
-            XCTAssertGreaterThan(v.scale, 1.75)
+            XCTAssertGreaterThan(v.scale, 1.7)
             // Centred, or as close as the screen edge allows.
-            XCTAssertEqual(v.center.x, min(0.8, 1 - v.size / 2), accuracy: 0.03)
-            XCTAssertEqual(v.center.y, 0.7, accuracy: 0.03)
+            XCTAssertEqual(v.center.x, min(0.8, 1 - v.size / 2), accuracy: 0.05)
+            XCTAssertEqual(v.center.y, 0.7, accuracy: 0.05)
         }
     }
 
-    /// Real people often point without clicking. The first version missed this entirely.
-    func testSettlingAfterMovingZoomsWithoutAClick() {
+    /// Real people often point without clicking. In as the cursor arrives, out once it has stopped.
+    func testStoppingZoomsInBrieflyThenOut() {
         let c = track(16) { $0 < 5 ? V2(0.2, 0.3) : V2(0.6, 0.6) }
         let camera = CameraTrack(cursor: c, zooms: AutoZoom.plan(cursor: c, duration: 16, strength: .medium), strength: .medium)
         XCTAssertEqual(camera.viewport(at: 3).scale, 1, accuracy: 0.01)
-        XCTAssertGreaterThan(camera.viewport(at: 6).scale, 1.7)
-        XCTAssertEqual(camera.viewport(at: 6.5).center.x, 0.6, accuracy: 0.03)
-        XCTAssertEqual(camera.viewport(at: 13).scale, 1, accuracy: 0.01, "should ease out once idle")
+        XCTAssertGreaterThan(camera.viewport(at: 6).scale, 1.6)
+        XCTAssertEqual(camera.viewport(at: 6).center.x, 0.6, accuracy: 0.05)
+        XCTAssertEqual(camera.viewport(at: 8).scale, 1, accuracy: 0.01)
+    }
+
+    /// Wandering about with a pause now and then must not add up to one endless zoom.
+    func testWanderingIsMostlyWide() {
+        let c = track(40) { t in V2(0.5 + 0.35 * sin(t * 0.9), 0.5 + 0.35 * sin(t * 1.3 + 1)) }
+        let zooms = AutoZoom.plan(cursor: c, duration: 40, strength: .medium)
+        XCTAssertLessThan(zooms.reduce(0) { $0 + $1.end - $1.start }, 12)
+        for seed in 1...40 as ClosedRange<UInt64> {
+            let zooms = AutoZoom.plan(cursor: fuzz(seed, clicks: false), duration: 25, strength: .medium)
+            for z in zooms { XCTAssertLessThanOrEqual(z.end - z.start, 7 + 1e-6) }
+        }
     }
 
     /// Clicking far corners in turn should pan between them, not give up and stay wide.
@@ -168,7 +179,7 @@ final class PlanTests: XCTestCase {
         let c = track(30, presses: [(5, 5.1)]) { _ in V2(0.5, 0.5) }
         let quiet = AutoZoom.plan(cursor: c, duration: 30, strength: .medium)
         let typing = AutoZoom.plan(cursor: c, keys: stride(from: 6, to: 15, by: 0.3).map { $0 }, duration: 30, strength: .medium)
-        XCTAssertLessThan(quiet[0].end, 11)
+        XCTAssertLessThan(quiet[0].end, 8)
         XCTAssertGreaterThan(typing[0].end, 15)
         XCTAssertTrue(AutoZoom.plan(cursor: track(30) { _ in V2(0.5, 0.5) }, keys: [5, 6, 7], duration: 30, strength: .medium).isEmpty)
     }
@@ -176,7 +187,7 @@ final class PlanTests: XCTestCase {
     func testPlansAreSortedDisjointAndLongEnough() {
         for seed in 1...60 as ClosedRange<UInt64> {
             let zooms = AutoZoom.plan(cursor: fuzz(seed), duration: 25, strength: .medium)
-            for z in zooms { XCTAssertTrue(z.start >= 0 && z.end <= 25 && z.end - z.start >= 2.2 - 1e-6) }
+            for z in zooms { XCTAssertTrue(z.start >= 0 && z.end <= 25 && z.end - z.start >= 2.4 - 1e-6) }
             for (a, b) in zip(zooms, zooms.dropFirst()) { XCTAssertLessThanOrEqual(a.end, b.start) }
         }
     }
@@ -209,6 +220,21 @@ final class EventTests: XCTestCase {
         }
         XCTAssertEqual(c.sample(at: 2.5)!.press, 1)
         XCTAssertEqual(c.sample(at: 5)!.press, 0)
+    }
+
+    /// Real cursor paths wobble and over-correct. What we draw shouldn't.
+    func testWobbleIsSmoothedAway() {
+        func wobble(_ t: Double) -> V2 { V2(0.2 + 0.05 * t + 0.02 * sin(t * 23), 0.5 + 0.02 * cos(t * 19)) }
+        func force(_ p: (Double) -> V2) -> Double {
+            stride(from: 1.5, to: 8.5, by: 0.02).map { t in
+                let d = p(t - 0.03) + p(t + 0.03) - 2 * p(t)
+                return (d * d).sum().squareRoot()
+            }.max()!
+        }
+        let c = track(10, wobble)
+        XCTAssertLessThan(force { c.sample(at: $0)!.point }, force(wobble) / 20)
+        // No lag: the drawn cursor stays on the underlying line.
+        XCTAssertEqual(c.sample(at: 5)!.point.x, 0.45, accuracy: 0.01)
     }
 
     func testOlderProjectKeepsItsSettings() throws {

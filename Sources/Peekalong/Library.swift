@@ -66,11 +66,7 @@ final class LibraryWindow: NSObject, NSWindowDelegate {
     var content: NSView { window.contentView! }
     func refresh() { model.refresh() }
     func close() { window.close() }
-    func present() {
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate()
-        window.makeKeyAndOrderFront(nil)
-    }
+    func present() { window.bringToFront() }
     func windowDidBecomeKey(_ notification: Notification) { model.refresh() }
     func windowWillClose(_ notification: Notification) { onClose() }
 }

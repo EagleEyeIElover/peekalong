@@ -5,12 +5,13 @@
 set -eu
 cd "$(dirname "$0")/.."
 CONFIG=${1:-release}
-VERSION=${VERSION:-0.1.0}
-/usr/bin/xcrun swift build -c "$CONFIG" --product Peekalong
+VERSION=${VERSION:-0.2.0}
+ARCHS=${ARCHS:-} # for example "--arch arm64 --arch x86_64"
+/usr/bin/xcrun swift build -c "$CONFIG" $ARCHS --product Peekalong
 APP=dist/Peekalong.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$(/usr/bin/xcrun swift build -c "$CONFIG" --show-bin-path)/Peekalong" "$APP/Contents/MacOS/"
+cp "$(/usr/bin/xcrun swift build -c "$CONFIG" $ARCHS --show-bin-path)/Peekalong" "$APP/Contents/MacOS/"
 if [ ! -f .build/Peekalong.icns ] || [ scripts/make-icon.swift -nt .build/Peekalong.icns ]; then
   /usr/bin/xcrun swift scripts/make-icon.swift .build/Peekalong.iconset
   iconutil -c icns .build/Peekalong.iconset -o .build/Peekalong.icns
