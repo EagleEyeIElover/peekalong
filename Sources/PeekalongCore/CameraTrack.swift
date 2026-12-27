@@ -16,7 +16,8 @@ public struct Viewport: Equatable, Sendable {
 /// Every anchor is in bounds at every scale, so the moving camera never needs clamping.
 ///
 /// The view follows the cursor lazily: it rests while the cursor stays near the middle and otherwise
-/// centres on where the cursor settles next. Smoothing looks equally far ahead and behind, so a pan is centred on the movement that
+/// centres on where the cursor settles next. While the cursor circles, underlines or selects something, the
+/// view rests on that thing instead of chasing the cursor around it. Smoothing looks equally far ahead and behind, so a pan is centred on the movement that
 /// caused it instead of trailing it. If a jump is still too long for the view to hold the cursor, the zoom
 /// eases out just enough to catch it.
 public struct CameraTrack: Sendable {
@@ -29,10 +30,10 @@ public struct CameraTrack: Sendable {
     private var spotlight: [Double]
 
     public init(cursor: CursorTrack, zooms: [ZoomSegment], strength: ZoomStrength) {
-        self.init(cursor: cursor.clamped, zooms: zooms, config: strength.config)
+        self.init(cursor: cursor.clamped, gestures: cursor.gestures, zooms: zooms, config: strength.config)
     }
 
-    init(cursor c: [V2], zooms: [ZoomSegment], config cfg: ZoomConfig) {
+    init(cursor c: [V2], gestures: [Gesture], zooms: [ZoomSegment], config cfg: ZoomConfig) {
         let n = c.count
         logScale = Array(repeating: 0, count: n)
         anchor = Array(repeating: Array(repeating: 0.5, count: n), count: 2)
@@ -48,6 +49,14 @@ public struct CameraTrack: Sendable {
             let from = Int((clamp(z.start / dt, 0, Double(n))).rounded(.up)), to = Int(clamp(z.end / dt, -1, Double(n - 1)))
             guard from <= to else { continue }
             for i in from...to { nominal[i] = z.scale; fixed[i] = z.point; shows[i] = z.showcase != false }
+        }
+
+        // What the cursor is singling out at each moment, starting early enough to have arrived.
+        var singled = [V2?](repeating: nil, count: n)
+        for g in gestures {
+            let from = max(0, Int((g.start - cfg.lead) / dt)), to = min(n - 1, Int((g.end + 0.4) / dt)) // the pan away starts early, so wait
+            guard from <= to else { continue }
+            for i in from...to where singled[i] == nil || Double(i) * dt >= g.start { singled[i] = g.center }
         }
 
         // Pan
@@ -66,10 +75,11 @@ public struct CameraTrack: Sendable {
                     let from = min(i + Int(0.25 / dt), n - 1), to = min(i + Int(0.7 / dt), n - 1)
                     return c[from...to].reduce(0) { $0 + $1[axis] } / Double(to - from + 1)
                 }
-                var target = settling(arrival), wasFixed = false
+                var target = singled[arrival]?[axis] ?? settling(arrival), wasFixed = false
                 for i in run {
                     let k = 1 / nominal[i], now = i - delay
                     if let p = fixed[i] { target = p[axis]; wasFixed = true }
+                    else if let p = singled[i] { target = p[axis]; wasFixed = false }
                     else if wasFixed || (now >= arrival && abs(c[now][axis] - target) > cfg.slack * k) { target = settling(max(now, arrival)); wasFixed = false }
                     looks[i] = target
                     path[i] = clamp((target - 0.5 * k) / (1 - k), 0, 1)

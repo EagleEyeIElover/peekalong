@@ -27,7 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = MainMenu.make()
-        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength) // spaced like its neighbours
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.target = self
         item.button?.action = #selector(clicked)
         item.button?.imagePosition = .imageOnly
@@ -43,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return Snapshot.capture(seconds: Double(CommandLine.arguments[i + 1])!, into: URL(fileURLWithPath: CommandLine.arguments[i + 2]))
         }
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot") {
+            Snapshot.isHidden = true
             for state in [Recorder.State.recording, .idle] {
                 show(state)
                 let b = item.button!, image = b.cell!.imageRect(forBounds: b.bounds)
@@ -94,17 +95,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let button = item.button else { return }
         switch state {
         case .idle:
-            button.image = NSImage(systemSymbolName: "cursorarrow.rays", accessibilityDescription: "Peekalong")
+            button.image = MenuBarIcon.image("cursorarrow.rays", "Peekalong")
             stopPill?.orderOut(nil)
             if recorder.message != nil { windowClosed(); showPopup() }
         case .starting:
             hidePopup()
         case .recording:
-            button.image = NSImage(systemSymbolName: "stop.fill", accessibilityDescription: "Stop recording")
+            button.image = MenuBarIcon.image("stop.fill", "Stop recording")
             if stopPill == nil { stopPill = FloatingPanel(StopPill { [weak self] in self?.toggle() }, key: false) }
             if stopPill?.isVisible == false { stopPill?.placeAtBottom() }
         case .saving:
-            button.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "Saving")
+            button.image = MenuBarIcon.image("ellipsis", "Saving")
             // Claim the front now, while the person's click or shortcut still counts as a request to open something.
             NSApp.setActivationPolicy(.regular)
             NSApp.activate(ignoringOtherApps: true)
@@ -247,6 +248,9 @@ enum MainMenu {
 extension NSWindow {
     /// Plain activation is only a request, which macOS can ignore for a menu bar app. The window must appear regardless.
     func bringToFront() {
+        #if DEBUG
+        if Snapshot.hide(self) { return }
+        #endif
         NSApp.setActivationPolicy(.regular) // a Dock icon and menus while a window is open
         NSApp.activate(ignoringOtherApps: true)
         if isMiniaturized { deminiaturize(nil) }
@@ -284,6 +288,9 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
         let area = screen.visibleFrame
         let x = min((anchor?.midX ?? area.maxX) - size.width / 2, area.maxX - size.width - 8)
         setFrame(NSRect(x: max(area.minX + 8, x), y: area.maxY - size.height - 6, width: size.width, height: size.height), display: true)
+        #if DEBUG
+        if Snapshot.hide(self) { return }
+        #endif
         makeKeyAndOrderFront(nil)
         invalidateShadow()
     }
@@ -293,6 +300,9 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
         guard let area = NSScreen.main?.visibleFrame else { return }
         setFrame(NSRect(x: area.midX - size.width / 2, y: area.minY + 16, width: size.width, height: size.height), display: true)
         isMovableByWindowBackground = true
+        #if DEBUG
+        if Snapshot.hide(self) { return }
+        #endif
         orderFrontRegardless()
         invalidateShadow()
     }

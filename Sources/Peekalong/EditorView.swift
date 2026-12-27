@@ -267,7 +267,7 @@ struct Swatch: View {
 struct CursorIcon: View {
     var style: CursorStyle
     var body: some View {
-        if let image = CursorArt.picture(style, height: 96) {
+        if let image = CursorArt.picture(style, height: 96, centered: true) {
             Image(decorative: image, scale: 1).resizable().interpolation(.high).frame(width: 24, height: 24)
         } else {
             Image(systemName: "eye.slash").foregroundStyle(.secondary)

@@ -6,6 +6,16 @@ import SwiftUI
 /// `Peekalong --snapshot <recording> <folder>` draws each screen to a PNG and exits. For checking layout.
 @MainActor
 enum Snapshot {
+    /// Checks run in windows nobody can see or click, so they don't disturb whoever is using the Mac, or the reverse.
+    static var isHidden = false
+    static func hide(_ window: NSWindow) -> Bool {
+        guard isHidden else { return false }
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.orderFrontRegardless()
+        return true
+    }
+
     static func take(recorder: Recorder, fixture: URL, into folder: URL) {
         setvbuf(stdout, nil, _IOLBF, 0)
         Task {
@@ -35,7 +45,7 @@ enum Snapshot {
                     try await Task.sleep(for: .milliseconds(500))
                     write(editor.content, folder.appendingPathComponent("editor-\(tab.rawValue)\(suffix).png"))
                 }
-                if !dark { try await exercise(editor); try await handle(editor) }
+                if !dark { try await exercise(editor); try await handle(editor, folder) }
             }
             exit(0)
         }
@@ -73,9 +83,9 @@ enum Snapshot {
     }
 
     /// Sends real mouse and key events to the window, without touching the actual pointer.
-    private static func handle(_ editor: EditorWindow) async throws {
+    private static func handle(_ editor: EditorWindow, _ folder: URL) async throws {
         let model = editor.model, window = editor.content.window!, wide = editor.content.bounds.width - 40
-        func x(_ t: Double) -> Double { 20 + t * wide / model.map.duration }
+        func x(_ t: Double) -> Double { 20 + t * wide / model.span }
         func mouse(_ kind: NSEvent.EventType, _ p: CGPoint) {
             NSApp.postEvent(NSEvent.mouseEvent(with: kind, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
@@ -97,11 +107,59 @@ enum Snapshot {
             }
             try await Task.sleep(for: .milliseconds(400))
         }
-        func check(_ name: String, _ ok: Bool) { print("\(ok ? "ok  " : "FAIL") \(name): \(model.clips.map { String(format: "%.2f-%.2f", $0.start, $0.end) }) at \(model.time) \(String(describing: model.selection))") }
+        func check(_ name: String, _ ok: Bool) { print("\(ok ? "ok  " : "FAIL") \(name): \(model.clips.map { String(format: "%.2f-%.2f", $0.start, $0.end) }) at \(model.time)\(window.isVisible ? "" : " WINDOW CLOSED")") }
+        /// Pulls edges in, right back out and past the end, watching what is on screen at every step.
+        func edges() async throws {
+            func grab(_ from: Double, to: Double, _ name: String) async throws {
+                mouse(.leftMouseDown, CGPoint(x: from, y: film))
+                for i in 1...20 {
+                    let at = from + (to - from) * Double(i) / 20
+                    mouse(.leftMouseDragged, CGPoint(x: at, y: film)); try await Task.sleep(for: .milliseconds(20))
+                    if i == 10 { write(content, folder.appendingPathComponent("drag-\(name).png")) }
+                }
+                let seen = model.map.duration
+                mouse(.leftMouseUp, CGPoint(x: to, y: film))
+                try await Task.sleep(for: .milliseconds(900))
+                let playing = model.player.currentItem?.duration.seconds ?? -1, shown = model.player.currentTime().seconds
+                let ok = abs(model.map.duration - seen) < 0.001 && abs(playing - seen) < 0.05 && abs(shown - model.time) < 0.03 && model.cover == nil
+                check("\(name): player \(shown) of \(playing)", ok)
+            }
+            let full = model.recording.duration
+            try await click(CGPoint(x: x(5), y: film))
+            try await grab(x(full) - 5, to: x(full * 0.6), "pull the end in")
+            check("  room is left to pull it back", model.span > model.map.duration * 1.2)
+            try await grab(x(model.map.duration) - 5, to: x(model.map.duration) + wide, "pull it out past the end")
+            check("  whole again", model.clips.count == 1 && model.clips[0].end == full)
+            mouse(.leftMouseDown, CGPoint(x: x(full) - 5, y: film))
+            for t in [0.8, 0.5, 0.7, 1.0, 1.1] { mouse(.leftMouseDragged, CGPoint(x: x(full * t) - 5, y: film)); try await Task.sleep(for: .milliseconds(120)) }
+            mouse(.leftMouseUp, CGPoint(x: x(full * 1.1) - 5, y: film)); try await Task.sleep(for: .milliseconds(900))
+            check("in and back out in one drag, player \(model.player.currentTime().seconds)", model.clips[0].end == full && model.cover == nil && abs(model.player.currentTime().seconds - model.time) < 0.03)
+            try await grab(x(0) + 5, to: x(full * 0.3), "pull the start in")
+            try await grab(x(0) + 5, to: x(0) - wide, "pull the start back out")
+            check("  whole again", model.clips.count == 1 && model.clips[0].start == 0)
+            model.seek(5); model.split(); try await Task.sleep(for: .milliseconds(900))
+            try await click(CGPoint(x: x(3), y: film))
+            try await grab(x(5) - 7, to: x(8), "over the next clip")
+            check("  takes from it, repeats nothing", model.clips.count == 2 && model.clips[0].end == model.clips[1].start && abs(model.map.duration - full) < 0.001)
+            try await grab(x(model.clips[0].end) - 7, to: x(full) + 100, "over all of it")
+            check("  one clip", model.clips.count == 1 && model.clips[0].end == full)
+            try await grab(x(full) - 5, to: x(0) - 50, "down to nothing")
+            check("  still there", model.clips.count == 1 && model.clips[0].end > model.clips[0].start)
+            try await click(CGPoint(x: x(0) + 8, y: film)); model.select(.clip(model.clips[0].id)); try await Task.sleep(for: .milliseconds(200))
+            let width = model.map.duration * wide / model.span
+            try await grab(x(0) + width - 3, to: x(0) + width + 2000, "out from nothing")
+            check("  grew", model.clips[0].end > full / 2)
+            while model.canUndo { model.undo() }
+            try await Task.sleep(for: .milliseconds(900))
+        }
         let film = 159.0, zooms = 113.0, end = model.clips[0].end
-        window.makeKey()
         print("key window: \(window.isKeyWindow)")
         EditorPanel.pretendKey = true
+        // Clicks in an app that isn't in front are swallowed, so say it is.
+        let isActive = class_getInstanceMethod(NSApplication.self, #selector(getter: NSApplication.isActive))!
+        method_setImplementation(isActive, imp_implementationWithBlock({ _ in true } as @convention(block) (AnyObject) -> Bool))
+        let isMain = class_getInstanceMethod(NSWindow.self, #selector(getter: NSWindow.isMainWindow))!
+        method_setImplementation(isMain, imp_implementationWithBlock({ $0 === window } as @convention(block) (AnyObject) -> Bool))
         defer { EditorPanel.pretendKey = false }
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
         let content = editor.content, spot = CGPoint(x: x(5), y: film)
@@ -114,13 +172,14 @@ enum Snapshot {
         try await drag(CGPoint(x: x(2), y: film), CGPoint(x: x(12), y: film)); check("drag a clip later", model.clips.last?.id == first)
         try await key("z", 6, .command); check("Command-Z", model.clips.first?.id == first)
         try await click(CGPoint(x: x(8), y: film))
-        try await drag(CGPoint(x: x(model.map.duration) - 5, y: film), CGPoint(x: x(model.map.duration) - 5 - 2 * wide / model.map.duration, y: film))
+        try await drag(CGPoint(x: x(model.map.duration) - 5, y: film), CGPoint(x: x(model.map.duration) - 5 - 2 * wide / model.span, y: film))
         check("drag the end edge", abs(model.clips.last!.end - (end - 2)) < 0.1)
         try await key("c", 8, .command); try await key("v", 9, .command); check("Command-C, Command-V", model.clips.count >= 3)
         try await key("\u{7f}", 51); check("Delete", model.clips.count >= 2)
         try await key(" ", 49); check("Space plays", model.isPlaying); try await key(" ", 49); check("Space pauses", !model.isPlaying)
         while model.canUndo { model.undo() }
         try await Task.sleep(for: .milliseconds(600))
+        try await edges()
         let zoom = model.zooms[0]
         try await drag(CGPoint(x: x((zoom.start + zoom.end) / 2), y: zooms), CGPoint(x: x((zoom.start + zoom.end) / 2 - 0.5), y: zooms))
         check("drag a zoom, \(model.zooms[0].start - zoom.start)", abs(model.zooms[0].start - zoom.start + 0.5) < 0.1)

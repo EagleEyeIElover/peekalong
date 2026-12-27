@@ -33,6 +33,7 @@ Clips are pieces of the original recording laid end to end. Zooms, captions and 
 
 - Position is stored as an anchor from 0 to 1 per axis, not as a centre. Every anchor is in bounds at every scale, so the view can never leave the screen and never needs a clamp that would cause a jolt.
 - Zooms are short: in as the cursor arrives or clicks, out about a second after it stops. Travelling never zooms by itself.
+- Circling, underlining, going back and forth over or selecting something also zooms. The view then rests on the middle of that thing instead of chasing the cursor around it. One loop counts, as do three strokes; going somewhere and back doesn't, nor does anything wider than 40% of the screen.
 - Clicks always earn a zoom. Pauses only do when the view has been wide for a moment, so zooms don't run together.
 - Clicks close in time keep the view in and pan. Distant clicks with time between them go wide for the trip. Typing after a click keeps the view in.
 - Rushing back and forth across the whole screen keeps the camera out.

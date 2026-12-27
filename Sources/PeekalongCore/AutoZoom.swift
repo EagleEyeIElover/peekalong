@@ -9,9 +9,11 @@ public enum AutoZoom {
         var point: V2
         /// Clicks are deliberate, so they always earn a zoom. Pauses only do when there is room for one.
         var isClick: Bool
+        /// Circling, underlining or selecting. Deliberate too, but it can't keep the view in for as long as clicks can.
+        var isGesture = false
     }
 
-    /// Plans short zooms: in as the cursor arrives somewhere or clicks, out again once it has stopped.
+    /// Plans short zooms: in as the cursor arrives somewhere, clicks or singles something out, out again once it has stopped.
     ///
     /// Travelling never zooms by itself. Typing after a click keeps the view in, because the cursor is
     /// parked while the interesting part happens.
@@ -60,6 +62,11 @@ public enum AutoZoom {
             moments.append(Moment(start: a - cfg.transition * 0.6, end: b + cfg.hold + cfg.transition, focus: b,
                                   point: c[(work.lowerBound + work.upperBound) / 2], isClick: false))
         }
+        // Circling, underlining or selecting something.
+        for g in cursor.gestures where g.start < duration - 0.5 {
+            moments.append(Moment(start: g.start - cfg.transition * 0.6, end: g.end + cfg.hold / 2 + cfg.transition, focus: g.end,
+                                  point: g.center, isClick: false, isGesture: true))
+        }
         // A click in the last moments is usually someone going to stop the recording.
         let keys = keys.sorted()
         for p in cursor.presses where p.down < duration - 0.5 {
@@ -85,13 +92,17 @@ public enum AutoZoom {
                 zooms[zooms.count - 1] = last
                 m.start = middle + 0.05
                 zooms.append(m)
-            } else if m.isClick || (isNear && gap < 0.4 && max(last.end, m.end) - last.start < cfg.longest) {
+            } else if m.isClick || ((m.isGesture || isNear && gap < 0.4) && max(last.end, m.end) - last.start < cfg.longest) {
                 // Too soon to go out and back in, so stay and pan.
                 last.end = max(last.end, m.end)
                 last.point = m.point
                 last.focus = max(last.focus, m.focus)
                 last.isClick = last.isClick || m.isClick
                 zooms[zooms.count - 1] = last
+            } else if m.isGesture, m.focus - last.end > cfg.rest + cfg.transition {
+                // Been in for long enough. Look at the whole screen first, then come back for this.
+                m.start = last.end + cfg.rest
+                zooms.append(m)
             } // otherwise it's a pause on the way to somewhere; let it pass
         }
         // Rushing back and forth across the whole screen would sweep the view about, so stay out of it.

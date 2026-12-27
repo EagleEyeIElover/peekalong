@@ -11,7 +11,7 @@ Press Record, do the thing, press Stop. Peekalong eases in as your cursor arrive
 ## What it does
 
 - Records a display or a single window, with optional microphone and Mac audio
-- Zooms in briefly where the cursor stops, clicks or points something out, in three strengths
+- Zooms in briefly where the cursor stops or clicks, or when you circle, underline, go back and forth over or select something, in three strengths
 - Smooths out wobbles and redraws the cursor, with six styles and any size from half to triple
 - Keeps every recording in a library you can search, rename and reopen
 - Splits, trims, cuts, copies, pastes, duplicates, reorders, speeds up and mutes clips, with undo for everything
@@ -51,7 +51,7 @@ Open the **Library** from the popup or the editor.
 
 ### Edit
 
-Click anything in the timeline to select it, and its settings open on the right. The frame, backdrop and cursor are always below the clips. Drag a clip's edge to trim it, or its middle to move it. To remove a part, split before and after it, then press Delete.
+Click anything in the timeline to select it, and its settings open on the right. The frame, backdrop and cursor are always below the clips. Drag a clip's edge to trim it or pull it back out, or its middle to move it. Pulling an edge over the next piece of the same recording takes that part from it, so nothing plays twice. To remove a part, split before and after it, then press Delete.
 
 | Key | Does |
 | --- | --- |

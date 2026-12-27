@@ -23,13 +23,15 @@ public struct CursorTrack: Sendable {
     /// Closer to the real movement, for telling when the cursor truly stopped. Never drawn.
     let actual: [V2]
     let presses: [Press]
+    /// Where the cursor is singling something out.
+    let gestures: [Gesture]
 
     public init(log: EventLog, duration: Double) {
         let count = duration > 0 && duration.isFinite ? Int(duration / Self.dt) + 1 : 0
         let raw = log.resampled(count: count, dt: Self.dt)
         let presses = log.presses
         self.presses = presses
-        guard !raw.isEmpty else { points = []; actual = []; return }
+        guard !raw.isEmpty else { points = []; actual = []; gestures = []; return }
 
         // People move in corrections, loops and tremors that nobody means to show. Drop movements too small to
         // see, then average over a wide window, equally ahead and behind so the cursor never trails.
@@ -43,6 +45,7 @@ public struct CursorTrack: Sendable {
         let sx = smooth(steady.map(\.x), radius), sy = smooth(steady.map(\.y), radius)
 
         actual = zip(smooth(raw.map(\.x), 3), smooth(raw.map(\.y), 3)).map { V2(clamp($0, 0, 1), clamp($1, 0, 1)) }
+        gestures = Gesture.find(in: actual, presses: presses, dt: Self.dt)
 
         // Clicks and drags must land where they really did, so ease back to the true path around them.
         var exact = Array(repeating: 0.0, count: raw.count)
@@ -61,6 +64,9 @@ public struct CursorTrack: Sendable {
             return s + (raw[i] - s) * exact[i]
         }
     }
+
+    /// Where the cursor circles, underlines or selects something, for inspecting a recording.
+    public var gestureTimes: [(start: Double, end: Double, center: V2)] { gestures.map { ($0.start, $0.end, $0.center) } }
 
     /// Positions limited to the recording, for the camera.
     var clamped: [V2] { points.map { V2(clamp($0.x, 0, 1), clamp($0.y, 0, 1)) } }

@@ -135,7 +135,7 @@ public struct Style: Codable, Equatable, Sendable {
 /// Everything the user can change. The raw movie and event log are never modified.
 public struct Project: Codable, Equatable, Sendable {
     /// Raised when zoom planning changes. Older projects are planned again on opening, unless edited by hand.
-    public static let currentVersion = 3
+    public static let currentVersion = 4
     public var version = Project.currentVersion
     public var created: Date
     public var title: String?

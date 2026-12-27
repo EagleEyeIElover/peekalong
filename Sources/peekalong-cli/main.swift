@@ -39,6 +39,7 @@ func fail(_ message: String) -> Never { FileHandle.standardError.write(Data((mes
         try NSBitmapImageRep(cgImage: g.makeImage()!).representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: args[1]))
     case ("inspect", 2...3):
         let r = try await Recording.load(URL(fileURLWithPath: args[1]), saving: false), scene = r.scene
+        for g in r.cursor.gestureTimes { print(String(format: "gesture %.2f-%.2f  around %.2f,%.2f", g.start, g.end, g.center.x, g.center.y)) }
         for z in r.project.zooms ?? [] { print(String(format: "zoom %.2f-%.2f  %.2fx", z.start, z.end, z.scale)) }
         for p in r.log.presses { print(String(format: "click %.2f  at %.2f,%.2f  view %.2fx", p.down, p.point.x, p.point.y, scene.camera.viewport(at: p.down).scale)) }
         for t in stride(from: 0, through: r.duration, by: args.count > 2 ? Double(args[2]) ?? 0.5 : 0.5) {

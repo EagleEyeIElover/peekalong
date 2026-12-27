@@ -49,6 +49,8 @@ final class EditorModel: ObservableObject {
     private var isStale = false
     private var isDragging = false
     private var drags = 0
+    /// The clips when a drag began. Each step starts from these, so dragging back undoes what dragging out did.
+    private var dragClips: [Clip]?
     private var lastKey: String?
     private var lastChange = Date.distantPast
     /// Clips can be pasted only into the recording they came from.
@@ -89,6 +91,8 @@ final class EditorModel: ObservableObject {
 
     var clips: [Clip] { recording.clips }
     var map: TimeMap { recording.map }
+    /// How much time the timeline shows. After a trim it leaves some room to pull the end back out.
+    var span: Double { let used = map.duration; return max(used, min(recording.duration, max(used * 1.25, recording.duration * 0.3)), 0.1) }
     var zooms: [ZoomSegment] { recording.project.zooms ?? [] }
     var captions: [Caption] { recording.project.captions ?? [] }
     var time: Double { playhead.time }
@@ -181,8 +185,8 @@ final class EditorModel: ObservableObject {
         seek(time)
     }
 
-    func beginDrag() { guard !isDragging else { return }; pause(); drags += 1; isDragging = true }
-    func endDrag() { isDragging = false; refresh() }
+    func beginDrag() { guard !isDragging else { return }; pause(); drags += 1; isDragging = true; dragClips = clips }
+    func endDrag() { guard isDragging else { return }; isDragging = false; dragClips = nil; refresh() }
 
     /// One rebuild at a time, always ending on the latest edit, so the preview keeps up with a drag.
     private func refresh() {
@@ -196,7 +200,12 @@ final class EditorModel: ObservableObject {
                     let composition = await Task.detached { Built(composition: now.composition(track: built.videoTrack, shortSide: 1000, map: built.map)) }.value.composition
                     guard !Task.isCancelled else { return }
                     player.currentItem?.videoComposition = composition
-                    if !isDragging { clearCover() }
+                    if !isDragging, cover != nil {
+                        // Trimmed and put back: the player never moved, so catch it up before showing it again.
+                        await player.seek(to: CMTime(seconds: min(time, max(0, built.map.duration - 0.01)), preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                        guard !Task.isCancelled else { return }
+                        if !isDragging { clearCover() }
+                    }
                 } else if !isDragging { await rebuild(now) }
                 try? await Task.sleep(for: .milliseconds(40))
                 if !isStale, !Task.isCancelled { try? now.save() }
@@ -270,10 +279,10 @@ final class EditorModel: ObservableObject {
     }
 
     func trimClip(_ clip: Clip, start: Double? = nil, end: Double? = nil) {
-        editClips { $0.trim(clip.id, start: start, end: end, duration: recording.duration) }
+        editClips { $0 = dragClips ?? $0; $0.trim(clip.id, start: start, end: end, duration: recording.duration) }
         guard let i = clips.firstIndex(where: { $0.id == clip.id }) else { return }
         playhead.time = start != nil ? map.starts[i] : max(0, map.starts[i + 1] - 0.02)
-        if isDragging { showCover(at: start != nil ? clips[i].start : clips[i].end) } else { seek(time) }
+        if isDragging { showCover(at: start != nil ? clips[i].start : clips[i].end - 0.02 * clips[i].speed) } else { seek(time) }
     }
 
     /// Drops everything before, or after, the playhead in the clip under it.

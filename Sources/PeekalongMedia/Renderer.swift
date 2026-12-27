@@ -144,7 +144,8 @@ public enum CursorArt {
         picture(style, height: height).map { CIImage(cgImage: $0, options: [.colorSpace: NSNull()]) }
     }
 
-    public static func picture(_ style: CursorStyle, height h: CGFloat) -> CGImage? {
+    /// `centered` puts the middle of the arrow, not its tip, where the eye expects it. For buttons, never for video.
+    public static func picture(_ style: CursorStyle, height h: CGFloat, centered: Bool = false) -> CGImage? {
         let white = CGColor(gray: 1, alpha: 1), ink = rgb(0x1B1C20), coral = rgb(0xE0563A)
         let fill: CGColor, edge: CGColor
         switch style {
@@ -173,7 +174,7 @@ public enum CursorArt {
                 }
                 return
             }
-            let tip = hotSpot(style)
+            let tip = centered ? CGPoint(x: 0.25, y: 0.16) : hotSpot(style) // the arrow is 0.5 wide and 0.68 tall
             func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: (tip.x + x) * h, y: (1 - tip.y - y) * h) }
             let path = CGMutablePath()
             path.addLines(between: [p(0, 0), p(0.02, 0.68), p(0.2, 0.52), p(0.5, 0.49)])

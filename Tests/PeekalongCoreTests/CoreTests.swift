@@ -141,7 +141,7 @@ final class PlanTests: XCTestCase {
         let c = track(40) { t in V2(0.5 + 0.35 * sin(t * 0.9), 0.5 + 0.35 * sin(t * 1.3 + 1)) }
         let zooms = AutoZoom.plan(cursor: c, duration: 40, strength: .medium)
         XCTAssertLessThan(zooms.reduce(0) { $0 + $1.end - $1.start }, 12)
-        for seed in 1...40 as ClosedRange<UInt64> {
+        for seed in 1...120 as ClosedRange<UInt64> {
             let zooms = AutoZoom.plan(cursor: fuzz(seed, clicks: false), duration: 25, strength: .medium)
             for z in zooms { XCTAssertLessThanOrEqual(z.end - z.start, 7 + 1e-6) }
         }
@@ -250,5 +250,76 @@ final class EventTests: XCTestCase {
         p.zooms = [ZoomSegment(start: 1, end: 5, scale: 1.3)]
         p.trim = Trim(start: 0, end: 9)
         XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(p)), p)
+    }
+}
+
+final class GestureTests: XCTestCase {
+    /// Travel somewhere, do something there by hand, then leave.
+    private func session(_ seed: UInt64, for length: Double, _ shape: @escaping (Double, V2) -> V2) -> (CursorTrack, V2) {
+        var r = LCG(s: seed)
+        for _ in 0..<5 { _ = r.next() }
+        let spot = V2(.random(in: 0.3...0.7, using: &r), .random(in: 0.3...0.7, using: &r)), wobble = Double.random(in: 5...11, using: &r)
+        let from = V2(spot.x > 0.5 ? 0.05 : 0.95, 0.1), to = V2(spot.x > 0.5 ? 0.1 : 0.9, 0.95)
+        func ease(_ u: Double) -> Double { let u = min(max(u, 0), 1); return u * u * (3 - 2 * u) }
+        let begin = 5.0, first = shape(0, spot), last = shape(1, spot)
+        return (track(14) { t in
+            if t < begin { return from + (first - from) * ease((t - begin + 0.6) / 0.6) }
+            if t > begin + length { return last + (to - last) * ease((t - begin - length) / 0.6) }
+            return shape((t - begin) / length, spot) + V2(0.003 * sin(t * wobble), 0.003 * cos(t * wobble * 1.3))
+        }, spot)
+    }
+
+    private func check(_ name: String, _ cursor: CursorTrack, _ spot: V2, during: ClosedRange<Double>, seed: UInt64) {
+        let about = cursor.gestures.map { String(format: "%.2f-%.2f (%.2f,%.2f) %.2f", $0.start, $0.end, $0.center.x - spot.x, $0.center.y - spot.y, $0.size) }
+        for strength in [ZoomStrength.gentle, .medium] {
+            let camera = CameraTrack(cursor: cursor, zooms: AutoZoom.plan(cursor: cursor, duration: 14, strength: strength), strength: strength)
+            let a = camera.viewport(at: during.lowerBound), b = camera.viewport(at: during.upperBound)
+            XCTAssertGreaterThan(b.scale, 1 + (strength.config.scale - 1) * 0.75, "\(name) \(seed) \(strength) isn't zoomed")
+            // Centred, or as close as the screen edge allows.
+            let spot = V2(min(max(spot.x, b.size / 2), 1 - b.size / 2), min(max(spot.y, b.size / 2), 1 - b.size / 2))
+            XCTAssertLessThan(max(abs(b.center.x - spot.x), abs(b.center.y - spot.y)), 0.06, "\(name) \(seed) \(strength) looks elsewhere \(about)")
+            XCTAssertLessThan(max(abs(a.center.x - b.center.x), abs(a.center.y - b.center.y)), 0.06, "\(name) \(seed) \(strength) view wanders \(about)")
+        }
+    }
+
+    func testCirclingZoomsAndHoldsStill() {
+        for seed in 1...120 as ClosedRange<UInt64> {
+            let w = 0.04 + 0.12 * Double(seed % 7) / 6, h = [0.02, 0.05, 0.1, 0.15][Int(seed % 4)], loops = [1.1, 1.5, 2, 3][Int(seed / 4 % 4)], length = loops * 1.1
+            let (c, spot) = session(seed, for: length) { u, s in s + V2(w * cos(u * loops * 2 * .pi), h * sin(u * loops * 2 * .pi)) }
+            check("circle \(w)x\(h) \(loops)", c, spot, during: 5.6...(4.7 + length), seed: seed)
+        }
+    }
+
+    func testGoingBackAndForthZooms() {
+        for seed in 1...120 as ClosedRange<UInt64> {
+            let w = 0.03 + 0.13 * Double(seed % 5) / 4, passes = 4.0
+            let (c, spot) = session(seed, for: 2) { u, s in s + V2(w * cos(u * passes * .pi), 0.02 * (u - 0.5)) }
+            check("strokes \(w)", c, spot, during: 5.6...6.6, seed: seed)
+        }
+    }
+
+    func testUnderliningZooms() {
+        for seed in 1...120 as ClosedRange<UInt64> {
+            let w = 0.06 + 0.1 * Double(seed % 5) / 4
+            let (c, spot) = session(seed, for: 1.8) { u, s in s + V2(w * (2 * u - 1), 0) }
+            check("underline \(w)", c, spot, during: 5.6...6.8, seed: seed)
+        }
+    }
+
+    func testSelectingTextLooksAtTheSelection() {
+        let c = track(14, presses: [(5, 7)]) { t in
+            let u = min(max((t - 5) / 2, 0), 1)
+            return t < 5 ? V2(0.35, 0.4) : t < 9 ? V2(0.35 + 0.3 * u, 0.4 + 0.12 * u) : V2(0.1, 0.9)
+        }
+        check("selection", c, V2(0.5, 0.46), during: 5.6...7, seed: 0)
+    }
+
+    func testOrdinaryMovementIsNotAGesture() {
+        // Trips across the screen, there and back, and a parked, trembling hand.
+        XCTAssertEqual(track(20) { t in t.truncatingRemainder(dividingBy: 6) < 3 ? V2(0.1, 0.2) + V2(0.8, 0.5) * min(1, t.truncatingRemainder(dividingBy: 6) / 0.7) : V2(0.9, 0.7) }.gestures.count, 0)
+        XCTAssertEqual(track(6) { t in V2(0.4 + 0.2 * max(0, 1 - abs(t - 3) / 0.6), 0.5) }.gestures.count, 0)
+        XCTAssertEqual(track(20) { V2(0.5 + 0.004 * sin($0 * 9), 0.5 + 0.004 * cos($0 * 7)) }.gestures.count, 0)
+        // Sweeping round the whole screen.
+        XCTAssertEqual(track(9) { V2(0.5 + 0.4 * sin($0 * 2), 0.5 + 0.4 * cos($0 * 2)) }.gestures.count, 0)
     }
 }

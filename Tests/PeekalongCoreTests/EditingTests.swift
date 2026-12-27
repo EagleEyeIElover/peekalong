@@ -48,9 +48,11 @@ final class ClipTests: XCTestCase {
         clips.move(ids[0], to: 0)
         XCTAssertEqual(clips.map(\.id), ids)
         clips.trim(ids[0], end: 99, duration: 10)
-        XCTAssertEqual(clips[0].end, 10)
-        clips.trim(ids[0], start: 50, duration: 10)
-        XCTAssertEqual(clips[0].start, 9.9, accuracy: 1e-9)
+        XCTAssertEqual(clips[0].end, 6) // took over the next clip, and stops there
+        clips.trim(ids[2], end: 99, duration: 10)
+        XCTAssertEqual(clips.last!.end, 10)
+        clips.trim(ids[2], start: 50, duration: 10)
+        XCTAssertEqual(clips.last!.start, 9.9, accuracy: 1e-9)
         XCTAssertEqual([Clip(start: 5, end: 5), Clip(start: .nan, end: 2), Clip(start: 8, end: 40)].cleaned(duration: 10).map(\.end), [10])
         XCTAssertEqual(TimeMap([]).source(at: 1), 0)
     }
@@ -107,5 +109,19 @@ final class ShowcaseTests: XCTestCase {
         for i in 1..<1200 { // no sudden jumps
             XCTAssertLessThan(abs(camera.spotlight(at: Double(i) / 120).amount - camera.spotlight(at: Double(i - 1) / 120).amount), 0.05)
         }
+    }
+
+    func testGrowingAClipTakesFromItsNeighbourInsteadOfRepeatingIt() {
+        var clips = [Clip(start: 0, end: 4), Clip(start: 5, end: 10)]
+        let a = clips[0].id, b = clips[1].id
+        clips.trim(a, end: 4.5, duration: 10); XCTAssertEqual(clips.map(\.start), [0, 5]) // what was trimmed away comes back first
+        clips.trim(a, end: 7, duration: 10); XCTAssertEqual(clips.map(\.end), [7, 10]); XCTAssertEqual(clips[1].start, 7)
+        clips.trim(b, start: 3, duration: 10); XCTAssertEqual(clips.map(\.end), [3, 10]); XCTAssertEqual(clips[1].start, 3)
+        var whole = clips
+        whole.trim(a, end: 99, duration: 10); XCTAssertEqual(whole.map(\.id), [a]); XCTAssertEqual(whole[0].end, 10)
+        clips.trim(b, start: -5, duration: 10); XCTAssertEqual(clips.map(\.id), [b]); XCTAssertEqual(clips[0].start, 0)
+        // Clips that aren't in their original order are separate, and may overlap.
+        var swapped = [Clip(start: 5, end: 8), Clip(start: 0, end: 4)]
+        swapped.trim(swapped[0].id, end: 99, duration: 10); XCTAssertEqual(swapped.map(\.end), [10, 4])
     }
 }

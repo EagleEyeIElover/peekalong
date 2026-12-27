@@ -12,7 +12,9 @@ struct EditTimeline: View {
     private struct Drag { var clip: Clip; var part: Part; var moved = 0.0 }
     @State private var drag: Drag?
     @State private var zoomDrag: ZoomSegment?
-    /// Held still during a drag, so the timeline doesn't rescale under the pointer.
+    /// Turns false however a drag finishes, even if it is interrupted.
+    @GestureState private var isHeld = false
+    /// Held still during a drag, so the timeline doesn't rescale under the pointer. It only shrinks if it runs out of room.
     @State private var heldScale: Double?
 
     private let ruler = 20.0, strip = 56.0, lane = 24.0, gap = 6.0, space = "timeline"
@@ -21,7 +23,7 @@ struct EditTimeline: View {
 
     var body: some View {
         GeometryReader { g in
-            let map = model.map, perSecond = heldScale ?? g.size.width / max(map.duration, 0.1) * magnification
+            let map = model.map, fit = g.size.width / model.span * magnification, perSecond = min(heldScale ?? fit, g.size.width / max(map.duration, 0.1) * magnification)
             let width = max(g.size.width, map.duration * perSecond)
             ScrollViewReader { scroll in
                 ScrollView(.horizontal, showsIndicators: magnification > 1) {
@@ -43,6 +45,7 @@ struct EditTimeline: View {
             }
         }
         .frame(height: height + (magnification > 1 ? 12 : 0))
+        .onChange(of: isHeld) { if !isHeld { finish() } }
     }
 
     // MARK: Ruler
@@ -93,8 +96,8 @@ struct EditTimeline: View {
         switch drag.part {
         case .body: return i == d ? drag.moved : 0
         case .end: return 0
-        // Keep the right edge still while the left one is dragged. Everything closes up on release.
-        case .start: return i >= d ? (drag.clip.length - map.clips[d].length) * perSecond : 0
+        // Keep the right edge still while the left one is dragged in. Everything closes up on release.
+        case .start: return i >= d ? max(0, drag.clip.length - map.clips[d].length) * perSecond : 0
         }
     }
 
@@ -107,12 +110,12 @@ struct EditTimeline: View {
     }
 
     private func clip(_ c: Clip, _ i: Int, _ map: TimeMap, _ perSecond: Double) -> some View {
-        let selected = model.selection == .clip(c.id), width = max(4, c.length * perSecond - (i + 1 < map.clips.count ? 2 : 0))
+        let selected = model.selection == .clip(c.id), hasEdges = selected || drag?.clip.id == c.id, width = max(4, c.length * perSecond - (i + 1 < map.clips.count ? 2 : 0))
         return picture(c, i, selected, width, perSecond)
         .contentShape(Rectangle())
         .gesture(SpatialTapGesture(coordinateSpace: .named(space)).onEnded { model.pause(); model.select(.clip(c.id)); model.seek($0.location.x / perSecond) })
         .gesture(dragging(c, .body, perSecond))
-        .overlay { if width > 30 { edge(c, .start, selected, width, perSecond); edge(c, .end, selected, width, perSecond) } }
+        .overlay { if width > 30 || hasEdges { edge(c, .start, selected, width, perSecond); edge(c, .end, selected, width, perSecond) } }
         .opacity(drag?.part == .body && drag?.clip.id == c.id ? 0.8 : 1)
         .accessibilityElement()
         .accessibilityLabel("Clip \(i + 1) of \(map.clips.count), \(clock(c.length.rounded()))")
@@ -155,7 +158,7 @@ struct EditTimeline: View {
     }
 
     private func edge(_ c: Clip, _ part: Part, _ selected: Bool, _ width: Double, _ perSecond: Double) -> some View {
-        Rectangle().fill(selected ? Color.brand : .clear).frame(width: 11)
+        Rectangle().fill(selected ? Color.brand : .clear).frame(width: min(11, width / 2.5))
             .overlay { if selected { Capsule().fill(.white).frame(width: 2, height: 16) } }
             .contentShape(Rectangle())
             .pointer()
@@ -167,6 +170,7 @@ struct EditTimeline: View {
 
     private func dragging(_ c: Clip, _ part: Part, _ perSecond: Double) -> some Gesture {
         DragGesture(minimumDistance: part == .body ? 5 : 1, coordinateSpace: .named(space))
+            .updating($isHeld) { _, held, _ in held = true }
             .onChanged { g in
                 if drag == nil {
                     drag = Drag(clip: c, part: part)
@@ -175,7 +179,7 @@ struct EditTimeline: View {
                     model.beginDrag()
                 }
                 guard let drag else { return }
-                let seconds = g.translation.width / perSecond * drag.clip.speed
+                let scale = heldScale ?? perSecond, seconds = g.translation.width / scale * drag.clip.speed
                 switch part {
                 case .body: self.drag?.moved = g.translation.width
                 case .start: model.trimClip(drag.clip, start: drag.clip.start + seconds)
@@ -185,10 +189,16 @@ struct EditTimeline: View {
             .onEnded { _ in
                 let target = target(model.map, perSecond)
                 if let target, let drag { model.moveClip(drag.clip.id, to: target) }
-                drag = nil
-                heldScale = nil
-                model.endDrag()
+                finish()
             }
+    }
+
+    private func finish() {
+        guard drag != nil || zoomDrag != nil else { return }
+        drag = nil
+        zoomDrag = nil
+        heldScale = nil
+        model.endDrag()
     }
 
     // MARK: Zooms and captions
@@ -246,11 +256,12 @@ struct EditTimeline: View {
 
     private func dragging(_ zoom: ZoomSegment, _ perSecond: Double, _ apply: @escaping (ZoomSegment, Double) -> Void) -> some Gesture {
         DragGesture(minimumDistance: 2, coordinateSpace: .named(space))
+            .updating($isHeld) { _, held, _ in held = true }
             .onChanged {
                 if zoomDrag == nil { zoomDrag = zoom; model.select(.zoom(zoom.id)); model.beginDrag() }
                 if let zoomDrag { apply(zoomDrag, $0.translation.width / perSecond) }
             }
-            .onEnded { _ in zoomDrag = nil; model.endDrag() }
+            .onEnded { _ in finish() }
     }
 
     private func captions(_ map: TimeMap, _ perSecond: Double, _ width: Double) -> some View {

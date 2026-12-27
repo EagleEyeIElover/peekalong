@@ -5,7 +5,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 CONFIG=${1:-release}
-VERSION=${VERSION:-0.3.0}
+VERSION=${VERSION:-0.4.0}
 ARCHS=${ARCHS:-} # for example "--arch arm64 --arch x86_64"
 /usr/bin/xcrun swift build -c "$CONFIG" $ARCHS --product Peekalong
 APP=dist/Peekalong.app

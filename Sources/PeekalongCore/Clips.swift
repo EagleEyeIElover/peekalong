@@ -90,10 +90,27 @@ extension [Clip] {
     }
 
     /// Trims an edge, in original-recording time, without passing the other edge or the recording's ends.
+    /// Moves one edge at a time.
     public mutating func trim(_ id: Clip.ID, start: Double? = nil, end: Double? = nil, duration: Double) {
         guard let i = firstIndex(where: { $0.id == id }) else { return }
-        if let start { self[i].start = clamp(start, 0, self[i].end - Clip.shortest) }
-        if let end { self[i].end = clamp(end, self[i].start + Clip.shortest, duration) }
+        if let start {
+            // Growing back over the clip before it takes that part from it, instead of playing it twice.
+            let before = i > 0 && self[i - 1].end <= self[i].start + 1e-6 ? i - 1 : nil, low = before.map { self[$0].start } ?? 0
+            self[i].start = clamp(start, low, self[i].end - Clip.shortest)
+            if let before, self[before].end > self[i].start {
+                self[before].end = self[i].start
+                if self[before].end - low < Clip.shortest { self[i].start = low; remove(at: before) }
+            }
+            return
+        }
+        if let end {
+            let next = i + 1 < count && self[i + 1].start >= self[i].end - 1e-6 ? i + 1 : nil, high = next.map { self[$0].end } ?? duration
+            self[i].end = clamp(end, self[i].start + Clip.shortest, high)
+            if let next, self[next].start < self[i].end {
+                self[next].start = self[i].end
+                if high - self[next].start < Clip.shortest { self[i].end = high; remove(at: next) }
+            }
+        }
     }
 
     /// The same video with needless cuts removed, for telling whether an edit changes what plays.
